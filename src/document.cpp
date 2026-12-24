@@ -293,7 +293,7 @@ Result<EditBatch> normalizeEdits(const EditBatch& edits, const std::filesystem::
 }
 
 bool planEdit(const DocumentSnapshot& current, const Edit& edit, std::vector<Replacement>& replacements,
-              std::map<KeyPath, std::string>& insertions, SaveResult& result) {
+              std::map<KeyPath, std::string>& insertions, SaveResult& result, ArrayComments comments) {
   const auto disk = current.value(edit.key);
   if (disk == edit.pending) {
     return true;
@@ -319,15 +319,23 @@ bool planEdit(const DocumentSnapshot& current, const Edit& edit, std::vector<Rep
   }
   const auto original_value = std::string_view{current.revision.bytes}.substr(
       selected.source.begin, selected.source.end - selected.source.begin);
+  auto text = edit.pending ? encode(*edit.pending) : retainedComments(original_value);
+  if (comments == ArrayComments::Keep && edit.pending && original_value.starts_with('[') && text.starts_with('[')) {
+    const auto retained = retainedComments(original_value);
+    if (!retained.empty()) {
+      const auto newline = original_value.find("\r\n") == std::string_view::npos ? "\n" : "\r\n";
+      text.insert(1, newline + retained);
+    }
+  }
   replacements.push_back({
       .span = edit.pending ? selected.source : *selected.assignment,
-      .text = edit.pending ? encode(*edit.pending) : retainedComments(original_value),
+      .text = std::move(text),
   });
   return true;
 }
 
 bool planEdits(const DocumentSnapshot& current, const EditBatch& batch, std::vector<Replacement>& replacements,
-               std::map<KeyPath, std::string>& insertions, SaveResult& result) {
+               std::map<KeyPath, std::string>& insertions, SaveResult& result, ArrayComments comments) {
   std::vector<KeyPath> keys;
   for (const auto& edit : batch) {
     if (edit.key.empty() || std::ranges::find(keys, edit.key) != keys.end()) {
@@ -335,7 +343,7 @@ bool planEdits(const DocumentSnapshot& current, const EditBatch& batch, std::vec
       return false;
     }
     keys.push_back(edit.key);
-    if (!planEdit(current, edit, replacements, insertions, result)) {
+    if (!planEdit(current, edit, replacements, insertions, result, comments)) {
       return false;
     }
   }
@@ -450,6 +458,11 @@ Result<DocumentSnapshot> applyReplacements(const DocumentSnapshot& current, std:
 }  // namespace
 
 SaveResult patchDocument(const DocumentSnapshot& current, const EditBatch& edits, const DocumentSchema& schema) {
+  return patchDocument(current, edits, schema, ArrayComments::Replace);
+}
+
+SaveResult patchDocument(const DocumentSnapshot& current, const EditBatch& edits, const DocumentSchema& schema,
+                         ArrayComments comments) {
   SaveResult result;
   result.diagnostics = validateDocument(current, schema);
   if (hasErrors(result.diagnostics)) {
@@ -464,7 +477,7 @@ SaveResult patchDocument(const DocumentSnapshot& current, const EditBatch& edits
   }
   std::vector<Replacement> replacements;
   std::map<KeyPath, std::string> insertions;
-  if (!planEdits(current, *batch.value, replacements, insertions, result)) {
+  if (!planEdits(current, *batch.value, replacements, insertions, result, comments)) {
     result.status = SaveStatus::UnsupportedPatch;
     return result;
   }

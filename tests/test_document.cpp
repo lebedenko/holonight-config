@@ -528,3 +528,14 @@ TEST_CASE(document_rollback_of_original_absence_never_removes_a_new_symlink_targ
   EXPECT_EQ(readDocument(second).value->revision.bytes, staged.result.snapshot->revision.bytes);
   EXPECT_EQ(readDocument(first).value->revision.bytes, staged.result.snapshot->revision.bytes);
 }
+
+TEST_CASE(document_optionally_retains_comments_inside_replaced_arrays) {
+  const auto baseline = snapshot("list = [\r\n'old#path', # first\r\n'other' # second\r\n] # outside\r\n");
+  const EditBatch edits{set(baseline, {"list"}, AggregateValue{"[]"})};
+  auto saved = patchDocument(baseline, edits, {}, ArrayComments::Keep);
+  EXPECT_EQ(saved.status, SaveStatus::Success);
+  EXPECT_EQ(saved.snapshot->revision.bytes, "list = [\r\n# first\r\n# second\r\n] # outside\r\n");
+  saved = patchDocument(baseline, edits);
+  EXPECT_EQ(saved.status, SaveStatus::Success);
+  EXPECT_EQ(saved.snapshot->revision.bytes, "list = [] # outside\r\n");
+}

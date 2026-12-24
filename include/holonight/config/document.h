@@ -98,12 +98,18 @@ struct StagedSaveResult {
 // Does not create anything; watchers can locate the target's existing parent.
 [[nodiscard]] Result<std::filesystem::path> resolveDocumentTarget(const std::filesystem::path& path);
 [[nodiscard]] std::vector<Diagnostic> validateDocument(const DocumentSnapshot& snapshot, const DocumentSchema& schema);
+// Keep moves comments from replaced array elements above the new elements.
+enum class ArrayComments : std::uint8_t { Replace, Keep };
 [[nodiscard]] SaveResult patchDocument(const DocumentSnapshot& current, const EditBatch& edits,
                                        const DocumentSchema& schema = {});
+[[nodiscard]] SaveResult patchDocument(const DocumentSnapshot& current, const EditBatch& edits,
+                                       const DocumentSchema& schema, ArrayComments comments);
 // Cooperating writers lock the canonical target's stable sibling .lock file.
 // Arbitrary editors can still race between the final revision check and rename.
 [[nodiscard]] SaveResult saveDocument(const std::filesystem::path& path, const EditBatch& edits,
                                       const DocumentSchema& schema = {});
+[[nodiscard]] SaveResult saveDocument(const std::filesystem::path& path, const EditBatch& edits,
+                                      const DocumentSchema& schema, ArrayComments comments);
 [[nodiscard]] StagedSaveResult stageDocument(const std::filesystem::path& path, const EditBatch& edits,
                                              const DocumentSchema& schema = {});
 

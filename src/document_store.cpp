@@ -266,7 +266,8 @@ bool rollbackTargetMatches(const std::filesystem::path& target, const DocumentSn
 }
 SaveResult updateDocument(const std::filesystem::path& path, const EditBatch& edits, const DocumentSchema& schema,
                           const DocumentRevision* staged, const DocumentSnapshot* previous,
-                          std::optional<DocumentSnapshot>* before = nullptr) {
+                          std::optional<DocumentSnapshot>* before = nullptr,
+                          ArrayComments comments = ArrayComments::Replace) {
   if (path.empty() || path.filename().empty()) {
     return failure(SaveStatus::StorageFailure, "empty configuration destination", path);
   }
@@ -320,7 +321,8 @@ SaveResult updateDocument(const std::filesystem::path& path, const EditBatch& ed
   if (staged != nullptr && current.value->revision != *staged) {
     return failure(SaveStatus::RevisionChanged, "staged document changed; rollback refused", path);
   }
-  auto patched = previous == nullptr ? patchDocument(*current.value, edits, schema) : prepareRestore(*previous, schema);
+  auto patched =
+      previous == nullptr ? patchDocument(*current.value, edits, schema, comments) : prepareRestore(*previous, schema);
   if (previous != nullptr && !previous->revision.exists && patched.status == SaveStatus::Success) {
     return removeDocument(path, target, *current.value, std::move(patched));
   }
@@ -369,6 +371,10 @@ Result<std::filesystem::path> resolveDocumentTarget(const std::filesystem::path&
 
 SaveResult saveDocument(const std::filesystem::path& path, const EditBatch& edits, const DocumentSchema& schema) {
   return updateDocument(path, edits, schema, nullptr, nullptr);
+}
+SaveResult saveDocument(const std::filesystem::path& path, const EditBatch& edits, const DocumentSchema& schema,
+                        ArrayComments comments) {
+  return updateDocument(path, edits, schema, nullptr, nullptr, nullptr, comments);
 }
 StagedSaveResult stageDocument(const std::filesystem::path& path, const EditBatch& edits,
                                const DocumentSchema& schema) {
