@@ -84,6 +84,26 @@ struct SaveResult {
   std::vector<Diagnostic> diagnostics;
 };
 
+// Rows are in desired order. An absent source inserts a row, omitted indices
+// delete rows. A null field removes that assignment. Indices refer to baseline.
+using TableFields = std::map<KeyPath, Value>;
+struct TableRow {
+  std::optional<std::size_t> source;
+  std::map<KeyPath, std::optional<Value>> fields;
+};
+struct TableEdit {
+  KeyPath key;
+  DocumentSnapshot baseline;
+  std::vector<TableRow> rows;
+  // Explicit conflict resolution accepts only the reviewed collection.
+  std::optional<DocumentSnapshot> reviewed;
+};
+[[nodiscard]] Result<std::vector<TableFields>> tableEntries(const DocumentSnapshot& document, const KeyPath& key);
+[[nodiscard]] SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit,
+                                     const EditBatch& scalars = {}, const DocumentSchema& schema = {});
+[[nodiscard]] SaveResult saveTables(const std::filesystem::path& path, const TableEdit& tables,
+                                    const EditBatch& edits = {}, const DocumentSchema& schema = {});
+
 struct StagedSaveResult {
   SaveResult result;
   // Exact pre-write bytes captured under the writer lock, including concurrent unrelated changes.
