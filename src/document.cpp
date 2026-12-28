@@ -953,6 +953,64 @@ std::optional<DocumentSnapshot> applyTables(const DocumentSnapshot& target, cons
   return std::move(parsed.value);
 }
 }  // namespace
+TableFields namedFields(const DocumentSnapshot& document, const KeyPath& key) {
+  TableFields fields;
+  for (const auto& [path, entry] : document.overrides) {
+    if (path.size() > key.size() && std::equal(key.begin(), key.end(), path.begin())) {
+      fields.emplace(path, entry.value);
+    }
+  }
+  return fields;
+}
+
+SaveResult patchNamedTables(const DocumentSnapshot& current, const NamedTableEdits& tables, const EditBatch& edits,
+                            const DocumentSchema& schema) {
+  EditBatch batch = edits;
+  SaveResult result;
+  for (const auto& table : tables) {
+    if (namedFields(current, table.key) != table.baseline) {
+      result.status = SaveStatus::Conflict;
+      result.conflicts.push_back({.key = table.key, .baseline = {}, .disk = {}, .pending = {}});
+    } else if (table.remove) {
+      for (const auto& [key, value] : table.baseline) {
+        batch.push_back({.key = key, .baseline = value, .pending = {}});
+      }
+    }
+  }
+  if (!result.conflicts.empty()) return result;
+  result = patchDocument(current, batch, {}, ArrayComments::Keep);
+  if (!result.snapshot) return result;
+  for (const auto& table : tables) {
+    if (!table.remove) continue;
+    auto bytes = result.snapshot->revision.bytes;
+    const auto root = toml::parse(bytes);
+    const auto* node = lookup(root, table.key);
+    if (!node) continue;  // Dotted assignments without an explicit header.
+    if (!table.key.empty() && node->is_table() && node->as_table()->empty() && !node->as_table()->is_inline()) {
+      const auto begin = offset(bytes, node->source().begin);
+      const auto end = offset(bytes, node->source().end);
+      if (headerMatches(std::string_view(bytes).substr(begin, end - begin), table.key)) {
+        bytes.erase(begin, end - begin);
+        auto parsed = parseDocument(bytes, current.path);
+        if (parsed && !lookup(toml::parse(bytes), table.key)) {
+          result.snapshot = std::move(parsed.value);
+          continue;
+        }
+      }
+    }
+    result.status = SaveStatus::UnsupportedPatch;
+    result.snapshot.reset();
+    result.diagnostics = {error("cannot safely remove named table", current.path)};
+    return result;
+  }
+  result.diagnostics = validateDocument(*result.snapshot, schema);
+  if (hasErrors(result.diagnostics)) {
+    result.status = SaveStatus::Invalid;
+    result.snapshot.reset();
+  }
+  return result;
+}
+
 SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, const EditBatch& scalars,
                        const DocumentSchema& schema) {
   SaveResult result;

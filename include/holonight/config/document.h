@@ -87,6 +87,20 @@ struct SaveResult {
 // Rows are in desired order. An absent source inserts a row, omitted indices
 // delete rows. A null field removes that assignment. Indices refer to baseline.
 using TableFields = std::map<KeyPath, Value>;
+// Guard a named table as one conflict unit while patching individual assignments.
+// Removal deletes its explicit header and fields together.
+struct NamedTableEdit {
+  KeyPath key;
+  TableFields baseline;
+  bool remove{false};
+};
+using NamedTableEdits = std::vector<NamedTableEdit>;
+[[nodiscard]] TableFields namedFields(const DocumentSnapshot& document, const KeyPath& key);
+[[nodiscard]] SaveResult patchNamedTables(const DocumentSnapshot& current, const NamedTableEdits& tables,
+                                          const EditBatch& edits, const DocumentSchema& schema = {});
+[[nodiscard]] SaveResult saveNamedTables(const std::filesystem::path& path, const NamedTableEdits& tables,
+                                         const EditBatch& edits, const DocumentSchema& schema = {});
+
 struct TableRow {
   std::optional<std::size_t> source;
   std::map<KeyPath, std::optional<Value>> fields;

@@ -5,6 +5,8 @@ For current build, test, container acceptance and provider workflows, see [DEVEL
 Toolkit-neutral C++ configuration contracts shared by HoloNight components. The library owns the canonical global
 appearance document without depending on Qt or another HoloNight repository.
 
+[Named table edits](docs/sdd/named-tables.md) guard and remove dynamic account tables in a single save.
+
 [Shortcut profiles](docs/sdd/keyboard-shortcuts.md) use the same atomic document store.
 
 ## Build and install

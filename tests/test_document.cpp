@@ -599,3 +599,14 @@ TEST_CASE(document_table_creation_inline_and_locked_conflict) {
   edit.baseline = split;
   EXPECT_EQ(patchTables(split, edit).status, SaveStatus::UnsupportedPatch);
 }
+
+TEST_CASE(named_table_removal_preserves_comments_and_detects_concurrent_additions) {
+  const KeyPath key{"calendar", "ics", "a.b"};
+  const auto base = snapshot("[calendar.ics.'a.b'] # note\nurl='hidden' # keep\n[other]\nx=1\n");
+  const NamedTableEdits edits{{.key = key, .baseline = namedFields(base, key), .remove = true}};
+  auto saved = patchNamedTables(base, edits, {});
+  EXPECT_TRUE(saved.snapshot);
+  EXPECT_TRUE(saved.snapshot->revision.bytes == " # note\n # keep\n[other]\nx=1\n");
+  const auto changed = snapshot("[calendar.ics.'a.b']\nurl='hidden'\nlabel='new'\n");
+  EXPECT_TRUE(patchNamedTables(changed, edits, {}).status == SaveStatus::Conflict);
+}
