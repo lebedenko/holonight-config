@@ -539,3 +539,63 @@ TEST_CASE(document_optionally_retains_comments_inside_replaced_arrays) {
   EXPECT_EQ(saved.status, SaveStatus::Success);
   EXPECT_EQ(saved.snapshot->revision.bytes, "list = [] # outside\r\n");
 }
+
+TEST_CASE(document_table_rows_preserve_source_and_verify_changes) {
+  const std::string first = "# one\r\n[[\"items\"]] # header\r\npath = '/a'\r\nname='A' # keep\r\n";
+  const std::string second = "# two\r\n[[items]]\r\npath='/☾'\r\nnotes='''x\r\n[[items]]\r\ny'''\r\n";
+  const std::string tail = "[other]\r\nx=42\r\n";
+  auto doc = snapshot(first + second + tail);
+  TableEdit edit{
+      .key = {"items"},
+      .baseline = doc,
+      .rows = {{.source = 1}, {.source = 0, .fields = {{{"name"}, std::nullopt}, {{"path"}, std::string{"/b"}}}}},
+  };
+  auto patched = patchTables(doc, edit);
+  EXPECT_EQ(patched.status, SaveStatus::Success);
+  if (!patched.snapshot) {
+    return;
+  }
+  EXPECT_EQ(patched.snapshot->revision.bytes,
+            second + "# one\r\n[[\"items\"]] # header\r\npath = '/b'\r\n # keep\r\n" + tail);
+  EXPECT_EQ(patchTables(*patched.snapshot, edit).status, SaveStatus::Success);
+  edit.rows.clear();
+  EXPECT_EQ(patchTables(*patched.snapshot, edit).status, SaveStatus::Conflict);
+  edit.reviewed = patched.snapshot;
+  EXPECT_EQ(patchTables(*patched.snapshot, edit).snapshot->revision.bytes, " # keep\r\n" + tail);
+  edit.rows = {{.source = 7}};
+  EXPECT_EQ(patchTables(doc, edit).status, SaveStatus::UnsupportedPatch);
+}
+
+TEST_CASE(document_table_creation_inline_and_locked_conflict) {
+  DocumentSnapshot missing;
+  TableEdit add{.key = {"items"}, .baseline = missing, .rows = {{.fields = {{{"path"}, std::string{"/a"}}}}}};
+  auto created = patchTables(missing, add, {{.key = {"version"}, .baseline = {}, .pending = std::int64_t{1}}});
+  EXPECT_EQ(created.status, SaveStatus::Success);
+  if (!created.snapshot) {
+    return;
+  }
+  EXPECT_EQ(created.snapshot->revision.bytes, "'version' = 1\n[[items]]\npath = '/a'\n");
+  auto doc = snapshot("items = [{path='/☾', name='x'}, # keep\n { path='/b' },] # tail\n");
+  TableEdit edit{
+      .key = {"items"},
+      .baseline = doc,
+      .rows = {{.source = 1}, {.source = 0, .fields = {{{"name"}, std::nullopt}}}},
+  };
+  auto moved = patchTables(doc, edit);
+  EXPECT_EQ(moved.status, SaveStatus::Success);
+  if (!moved.snapshot) {
+    return;
+  }
+  EXPECT_EQ(moved.snapshot->revision.bytes, "items = [ { path='/b' },{path='/☾'}, # keep\n] # tail\n");
+  edit.rows.clear();
+  auto empty = patchTables(doc, edit);
+  EXPECT_EQ(empty.status, SaveStatus::Success);
+  if (!empty.snapshot) {
+    return;
+  }
+  add.baseline = *empty.snapshot;
+  EXPECT_EQ(patchTables(*empty.snapshot, add).status, SaveStatus::Success);
+  auto split = snapshot("[[items]]\na=1\n[other]\n[[items]]\na=2\n");
+  edit.baseline = split;
+  EXPECT_EQ(patchTables(split, edit).status, SaveStatus::UnsupportedPatch);
+}

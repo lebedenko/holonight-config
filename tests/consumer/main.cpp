@@ -6,6 +6,15 @@ int main() {
   if (!snapshot) {
     return 1;
   }
+  TableEdit edit{
+      .key = {"items"},
+      .baseline = *snapshot.value,
+      .rows = {{.fields = {{{"path"}, std::string{"/data"}}}}},
+  };
+  auto added = patchTables(*snapshot.value, edit);
+  if (!added.snapshot || tableEntries(*added.snapshot, edit.key).value->size() != 1) {
+    return 6;
+  }
   const auto decoded = decodeAppearanceDocument(*snapshot.value);
   if (!decoded || decoded.value->appearance.theme.accent != "red") {
     return 2;

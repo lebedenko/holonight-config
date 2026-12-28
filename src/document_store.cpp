@@ -264,10 +264,25 @@ bool rollbackTargetMatches(const std::filesystem::path& target, const DocumentSn
   std::error_code error;
   return std::filesystem::absolute(previous->path, error).lexically_normal() == target && !error;
 }
+SaveResult prepareUpdate(const DocumentSnapshot& current, const EditBatch& edits, const DocumentSchema& schema,
+                         const DocumentSnapshot* previous, ArrayComments comments, const TableEdit* tables) {
+  if (previous != nullptr) {
+    return prepareRestore(*previous, schema);
+  }
+  if (tables == nullptr) {
+    return patchDocument(current, edits, schema, comments);
+  }
+  auto result = patchTables(current, *tables, edits, schema);
+  if (result.status == SaveStatus::Conflict) {
+    result.snapshot = current;
+  }
+  return result;
+}
+
 SaveResult updateDocument(const std::filesystem::path& path, const EditBatch& edits, const DocumentSchema& schema,
                           const DocumentRevision* staged, const DocumentSnapshot* previous,
                           std::optional<DocumentSnapshot>* before = nullptr,
-                          ArrayComments comments = ArrayComments::Replace) {
+                          ArrayComments comments = ArrayComments::Replace, const TableEdit* tables = nullptr) {
   if (path.empty() || path.filename().empty()) {
     return failure(SaveStatus::StorageFailure, "empty configuration destination", path);
   }
@@ -321,8 +336,7 @@ SaveResult updateDocument(const std::filesystem::path& path, const EditBatch& ed
   if (staged != nullptr && current.value->revision != *staged) {
     return failure(SaveStatus::RevisionChanged, "staged document changed; rollback refused", path);
   }
-  auto patched =
-      previous == nullptr ? patchDocument(*current.value, edits, schema, comments) : prepareRestore(*previous, schema);
+  auto patched = prepareUpdate(*current.value, edits, schema, previous, comments, tables);
   if (previous != nullptr && !previous->revision.exists && patched.status == SaveStatus::Success) {
     return removeDocument(path, target, *current.value, std::move(patched));
   }
@@ -375,6 +389,10 @@ SaveResult saveDocument(const std::filesystem::path& path, const EditBatch& edit
 SaveResult saveDocument(const std::filesystem::path& path, const EditBatch& edits, const DocumentSchema& schema,
                         ArrayComments comments) {
   return updateDocument(path, edits, schema, nullptr, nullptr, nullptr, comments);
+}
+SaveResult saveTables(const std::filesystem::path& path, const TableEdit& tables, const EditBatch& edits,
+                      const DocumentSchema& schema) {
+  return updateDocument(path, edits, schema, nullptr, nullptr, nullptr, ArrayComments::Replace, &tables);
 }
 StagedSaveResult stageDocument(const std::filesystem::path& path, const EditBatch& edits,
                                const DocumentSchema& schema) {

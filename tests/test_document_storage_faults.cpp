@@ -96,3 +96,29 @@ TEST_CASE(staged_storage_failure_captures_previous_only_after_replacement) {
     }
   }
 }
+
+TEST_CASE(table_storage_failure_preserves_locked_snapshot_contract) {
+  using namespace HoloNight::Config;
+  TestSupport::TemporaryDirectory directory;
+  const auto path = directory.child("tables.toml");
+  const TableEdit edit{
+      .key = {"nested", "quoted.key"},
+      .baseline = *readDocument(path).value,
+      .rows = {{.fields = {{{"name"}, std::string{"A"}}}}},
+      .reviewed = std::nullopt,
+  };
+  fault = Fault::Rename;
+  const auto failed = saveTables(path, edit);
+  fault = Fault::None;
+  EXPECT_EQ(failed.status, SaveStatus::StorageFailure);
+  EXPECT_FALSE(std::filesystem::exists(path));
+  fault = Fault::DirectorySync;
+  const auto committed = saveTables(path, edit);
+  fault = Fault::None;
+  EXPECT_EQ(committed.status, SaveStatus::DurabilityFailure);
+  EXPECT_EQ(committed.snapshot->revision, readDocument(path).value->revision);
+  fault = Fault::Write;
+  const auto same = saveTables(path, edit);
+  fault = Fault::None;
+  EXPECT_EQ(same.status, SaveStatus::Success);
+}
