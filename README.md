@@ -5,9 +5,11 @@ For current build, test, container acceptance and provider workflows, see [DEVEL
 Toolkit-neutral C++ configuration contracts shared by HoloNight components. The library owns the canonical global
 appearance document without depending on Qt or another HoloNight repository.
 
+[Shortcut profiles](docs/sdd/keyboard-shortcuts.md) use the same atomic document store.
+
 ## Build and install
 
-HoloNight Config requires CMake 3.25, a C++20 compiler, pkg-config, and toml++ 3.x development files. Dependency
+HoloNight Config requires CMake 3.25, a C++20 compiler, pkg-config, libxkbcommon and toml++ 3.x development files. Dependency
 discovery is local and never downloads packages.
 
 ```sh

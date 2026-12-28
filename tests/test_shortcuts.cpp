@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Andrii L <lebeden@gmail.com>
+#include "holonight/config/shortcuts.h"
+#include "holonight/config/test_support.h"
+#include "test.h"
+using namespace HoloNight::Config;
+TEST_CASE(shortcut_normalization_and_commands) {
+  EXPECT_EQ(*normalizeShortcut("shift+Mod4+control+A").value, "Super+Ctrl+Shift+a");
+  EXPECT_EQ(*normalizeShortcut("alt+Enter").value, "Alt+Return");
+  EXPECT_EQ(*normalizeShortcut("XF86AudioMute").value, "XF86AudioMute");
+  for (auto key : {"Meta+Super+x", "Ctrl+Shift_L", "Ctrl+", "A+B", "NoSuchKey", "Shift", "Ctrl+A,Ctrl+B"})
+    EXPECT_FALSE(normalizeShortcut(key));
+  EXPECT_EQ(*parseShortcutCommand("sh -c 'echo a | cat' \"\"").value,
+            (std::vector<std::string>{"sh", "-c", "echo a | cat", ""}));
+  for (auto cmd : {"", "cat | cat", "test '", "a\\"}) EXPECT_FALSE(parseShortcutCommand(cmd));
+}
+TEST_CASE(shortcut_save_conflict_reset_and_rollback) {
+  TestSupport::TemporaryDirectory dir;
+  auto path = dir.child("shortcuts.toml");
+  auto baseline = *readDocument(path).value;
+  EXPECT_FALSE(decodeShortcuts(baseline).value->enabled);
+  ShortcutProfile p;
+  p.enabled = true;
+  p.bindings = {{"window.close", {}}, {"custom.test", {"Super+Return", "Ctrl+F3"}}, {"app.test", {"Alt+a"}}};
+  p.names["custom.test"] = "Example";
+  p.commands["custom.test"] = {"echo", "a \"quoted\" argument", ""};
+  p.applications["app.test"] = "test.desktop";
+  p.approved = {"Alt+a"};
+  auto saved = stageShortcuts(baseline, p);
+  EXPECT_EQ(saved.result.status, SaveStatus::Success);
+  EXPECT_EQ(*decodeShortcuts(*readDocument(path).value).value, p);
+  p.bindings.erase("window.close");
+  EXPECT_EQ(stageShortcuts(baseline, p).result.status, SaveStatus::Conflict);
+  auto reset = stageShortcuts(*saved.result.snapshot, p);
+  EXPECT_EQ(reset.result.status, SaveStatus::Success);
+  EXPECT_EQ(*decodeShortcuts(*readDocument(path).value).value, p);
+  EXPECT_EQ(restoreDocument(path, reset.result.snapshot->revision, *reset.previous).status, SaveStatus::Success);
+  p.bindings["window.close"] = {"Alt+A"};
+  EXPECT_EQ(stageShortcuts(*saved.result.snapshot, p).result.status, SaveStatus::Invalid);
+  EXPECT_EQ(readDocument(path).value->revision, saved.result.snapshot->revision);
+}
+TEST_CASE(shortcut_rejects_malformed_documents_and_orphan_metadata) {
+  for (auto row :
+       {"false", "{id='custom.',name='Test',argv=['echo'],keys=[]}", "{id='custom.test',name='Test',argv=[],keys=[]}",
+        "{id='app.test',desktop='../test.desktop',keys=[]}", "{id='window.close',keys=['Mod4+x','Super+X']}",
+        "{id='window.close',keys=[false]}"}) {
+    auto doc = parseDocument(std::string("version=1\nenabled=true\napproved=[]\nactions=[") + row + "]\n");
+    EXPECT_TRUE(doc);
+    EXPECT_FALSE(decodeShortcuts(*doc.value));
+  }
+  TestSupport::TemporaryDirectory dir;
+  auto doc = readDocument(dir.child("shortcuts.toml"));
+  ShortcutProfile profile;
+  profile.commands["custom.orphan"] = {"echo"};
+  EXPECT_EQ(stageShortcuts(*doc.value, profile).result.status, SaveStatus::Invalid);
+  EXPECT_FALSE(std::filesystem::exists(doc.value->path));
+}

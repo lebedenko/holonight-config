@@ -14,10 +14,12 @@ include(CMakePackageConfigHelpers)
 option(BUILD_TESTING "Build tests" OFF)
 
 find_package(PkgConfig REQUIRED)
+pkg_check_modules(XKB REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(TOMLPLUSPLUS REQUIRED IMPORTED_TARGET tomlplusplus)
 
 add_library(holonight_config SHARED
     src/input.cpp
+    src/shortcuts.cpp
     src/appearance.cpp
     src/appearance_document.cpp
     src/codec.cpp
@@ -34,7 +36,7 @@ target_include_directories(holonight_config
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-target_link_libraries(holonight_config PRIVATE PkgConfig::TOMLPLUSPLUS)
+target_link_libraries(holonight_config PRIVATE PkgConfig::TOMLPLUSPLUS PkgConfig::XKB)
 set_target_properties(holonight_config PROPERTIES
     EXPORT_NAME Config
     POSITION_INDEPENDENT_CODE ON
