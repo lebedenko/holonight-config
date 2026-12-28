@@ -7,7 +7,9 @@ returns an unmanaged profile. The editor persists all action records as one
 array so two writers cannot independently assign the same combination.
 Each record has an id and ordered keys. No record inherits native defaults,
 whereas an empty key array explicitly suppresses them. Custom records have
-a display name and argv. Application records carry a desktop entry ID.
+a display name and argv. Added application records carry a desktop entry ID.
+The built-ins `app.files`, `app.settings` and `app.terminal` accept only
+`id` and `keys`. Existing profiles need no migration.
 The approved array contains assigned combinations with explicit replacement
 permission. Removing an assignment also retires unused approvals.
 

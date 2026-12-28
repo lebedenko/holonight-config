@@ -30,6 +30,7 @@ TEST_CASE(shortcut_save_conflict_reset_and_rollback) {
   EXPECT_EQ(saved.result.status, SaveStatus::Success);
   EXPECT_EQ(*decodeShortcuts(*readDocument(path).value).value, p);
   p.bindings.erase("window.close");
+  p.bindings["app.terminal"] = {"Super+t", "Ctrl+Return"};
   EXPECT_EQ(stageShortcuts(baseline, p).result.status, SaveStatus::Conflict);
   auto reset = stageShortcuts(*saved.result.snapshot, p);
   EXPECT_EQ(reset.result.status, SaveStatus::Success);
@@ -43,7 +44,7 @@ TEST_CASE(shortcut_rejects_malformed_documents_and_orphan_metadata) {
   for (auto row :
        {"false", "{id='custom.',name='Test',argv=['echo'],keys=[]}", "{id='custom.test',name='Test',argv=[],keys=[]}",
         "{id='app.test',desktop='../test.desktop',keys=[]}", "{id='window.close',keys=['Mod4+x','Super+X']}",
-        "{id='window.close',keys=[false]}"}) {
+        "{id='window.close',keys=[false]}", "{id='app.terminal',desktop='test.desktop',keys=[]}"}) {
     auto doc = parseDocument(std::string("version=1\nenabled=true\napproved=[]\nactions=[") + row + "]\n");
     EXPECT_TRUE(doc);
     EXPECT_FALSE(decodeShortcuts(*doc.value));

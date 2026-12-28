@@ -149,7 +149,7 @@ Result<ShortcutProfile> decodeShortcuts(const DocumentSnapshot& doc) {
             args.front().empty() || row.size() != 4)
           return error();
         p.names[id] = name;
-      } else if (id.starts_with("app.") && id != "app.files" && id != "app.settings") {
+      } else if (id.starts_with("app.") && id != "app.files" && id != "app.settings" && id != "app.terminal") {
         auto desktop = row["desktop"].value_or(std::string{});
         if (!safe(desktop) || !desktop.ends_with(".desktop") || row.size() != 3) return error();
         p.applications[id] = desktop;
