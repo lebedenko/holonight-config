@@ -610,3 +610,25 @@ TEST_CASE(named_table_removal_preserves_comments_and_detects_concurrent_addition
   const auto changed = snapshot("[calendar.ics.'a.b']\nurl='hidden'\nlabel='new'\n");
   EXPECT_TRUE(patchNamedTables(changed, edits, {}).status == SaveStatus::Conflict);
 }
+
+TEST_CASE(appearance_decoder_reports_invalid_snapshot_and_rejects_coercions) {
+  auto doc = snapshot("version=2\n");
+  doc.path = "bad.toml";
+  doc.revision.bytes += "x=[";
+  auto result = decodeAppearanceDocument(doc);
+  EXPECT_FALSE(result);
+  EXPECT_EQ(result.diagnostics.front().code, ErrorCode::SyntaxError);
+  EXPECT_EQ(result.diagnostics.front().path, doc.path);
+  EXPECT_EQ(result.diagnostics.front().position->line, 2U);
+  TestSupport::TemporaryDirectory directory;
+  const auto path = directory.child("type.toml");
+  for (const auto* text : {"version=2.0", "version=2\ntypography.ui_size=12.0", "version=2\nshape.scale=true",
+                           "version=2\nshape.base_radius=false", "version=2\nlayout.scale=nan"}) {
+    auto invalid = snapshot(text);
+    EXPECT_FALSE(decodeAppearanceDocument(invalid));
+    EXPECT_FALSE(validateDocument(invalid, appearanceDocumentSchema()).empty());
+    write(path, text);
+    EXPECT_EQ(saveAppearanceDocument(path, {}).status, SaveStatus::Invalid);
+  }
+  EXPECT_TRUE(decodeAppearanceDocument(snapshot("version=2\nshape.scale=1\nshape.base_radius=3")));
+}

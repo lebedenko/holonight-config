@@ -34,6 +34,8 @@ struct DocumentRevision {
   std::string bytes;
   bool operator==(const DocumentRevision&) const = default;
 };
+// Manual snapshots must keep existence, bytes, override values and byte spans consistent.
+// Prefer parseDocument() or readDocument() to construct them.
 struct DocumentSnapshot {
   std::filesystem::path path;
   DocumentRevision revision;

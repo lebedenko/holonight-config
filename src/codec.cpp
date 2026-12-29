@@ -1,4 +1,4 @@
-#include "holonight/config/codec.h"
+#include "detail/appearance_internal.h"
 
 #include <algorithm>
 #include <initializer_list>
@@ -227,22 +227,29 @@ void parseShape(const toml::table& root, Appearance& appearance, std::vector<Dia
 }  // namespace
 
 Result<Appearance> parse(std::string_view document, const std::filesystem::path& source_path) {
+  auto table = detail::parseTable(document, source_path);
+  if (!table) return Result<Appearance>::failure(std::move(table.diagnostics));
+  return detail::decodeTable(*table.value, source_path);
+}
+
+Result<toml::table> detail::parseTable(std::string_view document, const std::filesystem::path& source_path) {
   if (document.size() > kMaximumDocumentBytes) {
-    return Result<Appearance>::failure(
+    return Result<toml::table>::failure(
         {diagnostic(ErrorCode::TooLarge, "appearance document exceeds 65536 bytes", source_path)});
   }
 
-  toml::table root;
   try {
-    root = toml::parse(document, source_path.string());
+    return Result<toml::table>::success(toml::parse(document, source_path.string()));
   } catch (const toml::parse_error& error) {
     const auto& source = error.source();
-    return Result<Appearance>::failure({
+    return Result<toml::table>::failure({
         diagnostic(ErrorCode::SyntaxError, std::string{error.description()}, source_path,
                    SourcePosition{.line = source.begin.line, .column = source.begin.column}),
     });
   }
+}
 
+Result<Appearance> detail::decodeTable(const toml::table& root, const std::filesystem::path& source_path) {
   std::vector<Diagnostic> diagnostics;
   rejectUnknown(root, {"version", "theme", "typography", "icons", "layout", "shape"}, "", diagnostics, source_path);
 

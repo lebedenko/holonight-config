@@ -1,9 +1,9 @@
 #include "holonight/config/appearance_document.h"
 
+#include "detail/appearance_internal.h"
 #include "holonight/config/codec.h"
 
 #include <algorithm>
-#include <sstream>
 #include <toml++/toml.hpp>
 
 namespace HoloNight::Config {
@@ -32,72 +32,82 @@ void overlay(toml::table& effective, const toml::table& incoming, const std::str
     if (prefix.empty() && key.str() == "version") {
       continue;
     }
+    auto report = [&](std::string message, Severity severity = Severity::Error) {
+      auto note = diagnostic(std::move(message), snapshot, severity);
+      note.position = SourcePosition{.line = node.source().begin.line, .column = node.source().begin.column};
+      notes.push_back(std::move(note));
+    };
     auto* known = effective.get(key.str());
     const std::string name = prefix + std::string{key.str()};
     // These optional shape values are absent from the default template.
     const bool optional_shape = prefix == "shape." && (key.str() == "base_radius" || key.str() == "base_chamfer");
     if ((known == nullptr) && !optional_shape) {
-      notes.push_back(diagnostic("unknown field " + name, snapshot, Severity::Warning));
+      report("unknown field " + name, Severity::Warning);
       continue;
     }
     if ((known != nullptr) && known->is_table()) {
       if (node.is_table()) {
         overlay(*known->as_table(), *node.as_table(), name + ".", notes, snapshot);
       } else {
-        notes.push_back(diagnostic("invalid table " + name, snapshot));
+        report("invalid table " + name);
       }
     } else {
       if (invalidType(known, node, optional_shape)) {
-        notes.push_back(diagnostic("invalid type for " + name, snapshot));
+        report("invalid type for " + name);
       } else {
         effective.insert_or_assign(key.str(), node);
       }
     }
   }
 }
-}  // namespace
+const Result<toml::table>& defaultTable() {
+  static const auto table = [] {
+    auto encoded = serialize(defaults());
+    if (!encoded) return Result<toml::table>::failure(std::move(encoded.diagnostics));
+    return detail::parseTable(*encoded.value, {});
+  }();
+  return table;
+}
 
-Result<AppearanceDocument> decodeAppearanceDocument(const DocumentSnapshot& snapshot) {
-  if (!snapshot.revision.exists) {
-    return Result<AppearanceDocument>::success(
-        {.snapshot = snapshot, .document_version = kEditingDocumentVersion, .appearance = defaults()});
+Result<Appearance> decode(const DocumentSnapshot& snapshot, std::int64_t& version) {
+  if (!snapshot.revision.exists) return Result<Appearance>::success(defaults());
+  auto incoming = detail::parseTable(snapshot.revision.bytes, snapshot.path);
+  if (!incoming) return Result<Appearance>::failure(std::move(incoming.diagnostics));
+  const auto* node = incoming.value->get("version");
+  if (node == nullptr || !node->is_integer()) {
+    auto note = diagnostic("missing or invalid version", snapshot);
+    if (node != nullptr)
+      note.position = SourcePosition{.line = node->source().begin.line, .column = node->source().begin.column};
+    return Result<Appearance>::failure({std::move(note)});
   }
-  const auto version = snapshot.value({"version"});
-  if (!version || !std::holds_alternative<std::int64_t>(*version)) {
-    return Result<AppearanceDocument>::failure({diagnostic("missing or invalid version", snapshot)});
-  }
-  const auto document_version = std::get<std::int64_t>(*version);
-  if (document_version == kDocumentVersion) {
-    auto parsed = parse(snapshot.revision.bytes, snapshot.path);
-    if (!parsed) {
-      return Result<AppearanceDocument>::failure(std::move(parsed.diagnostics));
-    }
-    return Result<AppearanceDocument>::success(
-        {.snapshot = snapshot, .document_version = document_version, .appearance = *parsed.value},
-        std::move(parsed.diagnostics));
-  }
-  if (document_version != kEditingDocumentVersion) {
-    return Result<AppearanceDocument>::failure({
+  version = node->as_integer()->get();
+  if (version == kDocumentVersion) return detail::decodeTable(*incoming.value, snapshot.path);
+  if (version != kEditingDocumentVersion) {
+    return Result<Appearance>::failure({
         diagnostic("unsupported appearance document version", snapshot, Severity::Error, ErrorCode::UnsupportedVersion),
     });
   }
-  // This in-memory decode projection reuses the unchanged, explicit v1 validator.
-  // It is never used to write an existing document.
-  auto effective = toml::parse(*serialize(defaults()).value);
-  const auto incoming = toml::parse(snapshot.revision.bytes);
+  const auto& base = defaultTable();
+  if (!base) return Result<Appearance>::failure(base.diagnostics);
+  auto effective = *base.value;
   std::vector<Diagnostic> notes;
-  overlay(effective, incoming, "", notes, snapshot);
+  overlay(effective, *incoming.value, "", notes, snapshot);
   if (std::ranges::any_of(notes, [](const auto& note) { return note.severity == Severity::Error; })) {
-    return Result<AppearanceDocument>::failure(std::move(notes));
+    return Result<Appearance>::failure(std::move(notes));
   }
-  std::ostringstream projected;
-  projected << effective;
-  auto decoded = parse(projected.str(), snapshot.path);
-  if (!decoded) {
-    return Result<AppearanceDocument>::failure(std::move(decoded.diagnostics));
-  }
+  auto decoded = detail::decodeTable(effective, snapshot.path);
+  decoded.diagnostics.insert(decoded.diagnostics.end(), notes.begin(), notes.end());
+  return decoded;
+}
+}  // namespace
+
+Result<AppearanceDocument> decodeAppearanceDocument(const DocumentSnapshot& snapshot) {
+  std::int64_t version = kEditingDocumentVersion;
+  auto parsed = decode(snapshot, version);
+  if (!parsed) return Result<AppearanceDocument>::failure(std::move(parsed.diagnostics));
   return Result<AppearanceDocument>::success(
-      {.snapshot = snapshot, .document_version = document_version, .appearance = *decoded.value}, std::move(notes));
+      {.snapshot = snapshot, .document_version = version, .appearance = std::move(*parsed.value)},
+      std::move(parsed.diagnostics));
 }
 
 Result<AppearanceDocument> readAppearanceDocument(const std::filesystem::path& path) {
@@ -110,8 +120,16 @@ Result<AppearanceDocument> readAppearanceDocument(const std::filesystem::path& p
 
 DocumentSchema appearanceDocumentSchema() {
   DocumentSchema schema;
-  const auto encoded = serialize(defaults());
-  const auto snapshot = parseDocument(*encoded.value);
+  static const auto snapshot = [] {
+    auto encoded = serialize(defaults());
+    if (!encoded) return Result<DocumentSnapshot>::failure(std::move(encoded.diagnostics));
+    return parseDocument(*encoded.value);
+  }();
+  if (!snapshot) {
+    schema.validate_domain = [](const DocumentSnapshot&) { return snapshot.diagnostics; };
+    return schema;
+  }
+  schema.fields.reserve(snapshot.value->overrides.size() + 1);
   for (const auto& [key, entry] : snapshot.value->overrides) {
     if (key == KeyPath{"version"}) {
       continue;
@@ -140,7 +158,8 @@ DocumentSchema appearanceDocumentSchema() {
   });
   // The domain decoder owns known-type, range and enum validation and unknown warnings.
   schema.validate_domain = [](const DocumentSnapshot& document) {
-    return decodeAppearanceDocument(document).diagnostics;
+    std::int64_t version = kEditingDocumentVersion;
+    return decode(document, version).diagnostics;
   };
   return schema;
 }
