@@ -207,38 +207,39 @@ SaveResult removeDocument(const std::filesystem::path& path, const std::filesyst
 }  // namespace
 
 namespace {
-bool rollbackTargetMatches(const std::filesystem::path& target, const DocumentSnapshot* previous) {
-  if (previous == nullptr) {
-    return true;
-  }
-  if (previous->path.empty()) {
-    return false;
-  }
+struct Restore {
+  const DocumentRevision& staged;
+  const DocumentSnapshot& previous;
+};
+struct UpdateRequest {
+  const EditBatch& edits;
+  const DocumentSchema& schema;
+  std::variant<ArrayComments, std::reference_wrapper<const NamedTableEdits>, std::reference_wrapper<const TableEdit>,
+               Restore>
+      operation = ArrayComments::Replace;
+  std::optional<DocumentSnapshot>* before = nullptr;
+};
+
+bool rollbackTargetMatches(const std::filesystem::path& target, const Restore& restore) {
   std::error_code error;
-  return std::filesystem::absolute(previous->path, error).lexically_normal() == target && !error;
+  const auto& previous = restore.previous.path;
+  return !previous.empty() && std::filesystem::absolute(previous, error).lexically_normal() == target && !error;
 }
-SaveResult prepareUpdate(const DocumentSnapshot& current, const EditBatch& edits, const DocumentSchema& schema,
-                         const DocumentSnapshot* previous, ArrayComments comments, const TableEdit* tables,
-                         const NamedTableEdits* named) {
-  if (previous != nullptr) {
-    return prepareRestore(*previous, schema);
-  }
-  if (named) return patchNamedTables(current, *named, edits, schema);
-  if (tables == nullptr) {
-    return patchDocument(current, edits, schema, comments);
-  }
-  auto result = patchTables(current, *tables, edits, schema);
-  if (result.status == SaveStatus::Conflict) {
-    result.snapshot = current;
-  }
+
+SaveResult prepareUpdate(const DocumentSnapshot& current, const UpdateRequest& request) {
+  const auto& [edits, schema, operation, before] = request;
+  if (const auto* restore = std::get_if<Restore>(&operation)) return prepareRestore(restore->previous, schema);
+  if (const auto* comments = std::get_if<ArrayComments>(&operation))
+    return patchDocument(current, edits, schema, *comments);
+  if (const auto* named = std::get_if<std::reference_wrapper<const NamedTableEdits>>(&operation))
+    return patchNamedTables(current, named->get(), edits, schema);
+  auto result = patchTables(current, std::get<std::reference_wrapper<const TableEdit>>(operation).get(), edits, schema);
+  if (result.status == SaveStatus::Conflict) result.snapshot = current;
   return result;
 }
 
-SaveResult updateDocument(const std::filesystem::path& path, const EditBatch& edits, const DocumentSchema& schema,
-                          const DocumentRevision* staged, const DocumentSnapshot* previous,
-                          std::optional<DocumentSnapshot>* before = nullptr,
-                          ArrayComments comments = ArrayComments::Replace, const TableEdit* tables = nullptr,
-                          const NamedTableEdits* named = nullptr) {
+SaveResult updateDocument(const std::filesystem::path& path, const UpdateRequest& request) {
+  const auto* restore = std::get_if<Restore>(&request.operation);
   if (path.empty() || path.filename().empty()) {
     return failure(SaveStatus::StorageFailure, "empty configuration destination", path);
   }
@@ -247,7 +248,7 @@ SaveResult updateDocument(const std::filesystem::path& path, const EditBatch& ed
   if (error) {
     return failure(SaveStatus::StorageFailure, error.message(), path);
   }
-  if (!rollbackTargetMatches(target, previous)) {
+  if (restore != nullptr && !rollbackTargetMatches(target, *restore)) {
     return failure(SaveStatus::RevisionChanged, "staged configuration target changed; rollback refused", path);
   }
   auto initial = readDocument(target);
@@ -289,11 +290,11 @@ SaveResult updateDocument(const std::filesystem::path& path, const EditBatch& ed
             : SaveStatus::Invalid;
     return result;
   }
-  if (staged != nullptr && current.value->revision != *staged) {
+  if (restore != nullptr && current.value->revision != restore->staged) {
     return failure(SaveStatus::RevisionChanged, "staged document changed; rollback refused", path);
   }
-  auto patched = prepareUpdate(*current.value, edits, schema, previous, comments, tables, named);
-  if (previous != nullptr && !previous->revision.exists && patched.status == SaveStatus::Success) {
+  auto patched = prepareUpdate(*current.value, request);
+  if (restore != nullptr && !restore->previous.revision.exists && patched.status == SaveStatus::Success) {
     return removeDocument(path, target, *current.value, std::move(patched));
   }
   if (patched.status != SaveStatus::Success) {
@@ -305,8 +306,9 @@ SaveResult updateDocument(const std::filesystem::path& path, const EditBatch& ed
   } else {
     patched = replaceDocument(path, target, *current.value, std::move(patched));
   }
-  if (before != nullptr && (patched.status == SaveStatus::Success || patched.status == SaveStatus::DurabilityFailure)) {
-    *before = std::move(current.value);
+  if (request.before != nullptr &&
+      (patched.status == SaveStatus::Success || patched.status == SaveStatus::DurabilityFailure)) {
+    *request.before = std::move(current.value);
   }
   return patched;
 }
@@ -341,28 +343,28 @@ Result<std::filesystem::path> resolveDocumentTarget(const std::filesystem::path&
 }
 
 SaveResult saveDocument(const std::filesystem::path& path, const EditBatch& edits, const DocumentSchema& schema) {
-  return updateDocument(path, edits, schema, nullptr, nullptr);
+  return updateDocument(path, {.edits = edits, .schema = schema});
 }
 SaveResult saveDocument(const std::filesystem::path& path, const EditBatch& edits, const DocumentSchema& schema,
                         ArrayComments comments) {
-  return updateDocument(path, edits, schema, nullptr, nullptr, nullptr, comments);
+  return updateDocument(path, {.edits = edits, .schema = schema, .operation = comments});
 }
 SaveResult saveNamedTables(const std::filesystem::path& path, const NamedTableEdits& tables, const EditBatch& edits,
                            const DocumentSchema& schema) {
-  return updateDocument(path, edits, schema, nullptr, nullptr, nullptr, ArrayComments::Keep, nullptr, &tables);
+  return updateDocument(path, {.edits = edits, .schema = schema, .operation = std::cref(tables)});
 }
 SaveResult saveTables(const std::filesystem::path& path, const TableEdit& tables, const EditBatch& edits,
                       const DocumentSchema& schema) {
-  return updateDocument(path, edits, schema, nullptr, nullptr, nullptr, ArrayComments::Replace, &tables);
+  return updateDocument(path, {.edits = edits, .schema = schema, .operation = std::cref(tables)});
 }
 StagedSaveResult stageDocument(const std::filesystem::path& path, const EditBatch& edits,
                                const DocumentSchema& schema) {
   StagedSaveResult staged;
-  staged.result = updateDocument(path, edits, schema, nullptr, nullptr, &staged.previous);
+  staged.result = updateDocument(path, {.edits = edits, .schema = schema, .before = &staged.previous});
   return staged;
 }
 SaveResult restoreDocument(const std::filesystem::path& path, const DocumentRevision& staged,
                            const DocumentSnapshot& previous, const DocumentSchema& schema) {
-  return updateDocument(path, {}, schema, &staged, &previous);
+  return updateDocument(path, {.edits = {}, .schema = schema, .operation = Restore{staged, previous}});
 }
 }  // namespace HoloNight::Config
