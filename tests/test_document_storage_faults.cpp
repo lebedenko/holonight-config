@@ -195,17 +195,20 @@ TEST_CASE(legacy_writer_handles_short_writes_and_close_failures) {
 
 TEST_CASE(descriptor_moves_release_exactly_one_owner) {
   using HoloNight::Config::detail::Descriptor;
-  Descriptor source(::dup(STDOUT_FILENO));
   Descriptor target(::dup(STDOUT_FILENO));
-  const int original = source.get();
   const int displaced = target.get();
-  EXPECT_TRUE(original >= 0 && displaced >= 0);
-  Descriptor moved(std::move(source));
-  EXPECT_EQ(source.get(), -1);
-  target = std::move(moved);
-  EXPECT_EQ(moved.get(), -1);
+  int original = -1;
+  {
+    Descriptor source(::dup(STDOUT_FILENO));
+    original = source.get();
+    EXPECT_TRUE(original >= 0 && displaced >= 0);
+    Descriptor moved(std::move(source));
+    target = std::move(moved);
+  }
+  // Both previous owners have been destroyed, and the new owner still holds the file.
   EXPECT_EQ(target.get(), original);
   struct stat metadata{};
+  EXPECT_EQ(::fstat(original, &metadata), 0);
   EXPECT_EQ(::fstat(displaced, &metadata), -1);
   EXPECT_EQ(errno, EBADF);
   EXPECT_TRUE(target.close());
