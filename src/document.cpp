@@ -1,5 +1,6 @@
 #include "holonight/config/document.h"
 
+#include "detail/source_index.h"
 #include "holonight/config/appearance.h"
 
 #include <algorithm>
@@ -10,6 +11,8 @@
 #include <toml++/toml.hpp>
 
 namespace HoloNight::Config {
+using detail::contentStart;
+using detail::SourceIndex;
 namespace {
 Diagnostic error(std::string message, const std::filesystem::path& path = {}) {
   return {
@@ -19,22 +22,6 @@ Diagnostic error(std::string message, const std::filesystem::path& path = {}) {
       .path = path.empty() ? std::nullopt : std::optional{path},
       .position = std::nullopt,
   };
-}
-
-std::size_t offset(std::string_view bytes, toml::source_position position) {
-  std::size_t result = 0;
-  for (std::size_t line = 1; line < position.line && result < bytes.size(); ++line) {
-    const auto newline = bytes.find('\n', result);
-    result = newline == std::string_view::npos ? bytes.size() : newline + 1;
-  }
-  // toml++ columns count Unicode codepoints, not bytes.
-  for (std::size_t column = 1; column < position.column && result < bytes.size(); ++column) {
-    ++result;
-    while (result < bytes.size() && (static_cast<unsigned char>(bytes[result]) & 0xC0U) == 0x80U) {
-      ++result;
-    }
-  }
-  return result;
 }
 
 std::string encode(const Value& value) {
@@ -73,7 +60,7 @@ Value valueOf(const toml::node& node) {
 
 std::optional<SourceSpan> assignment(std::string_view bytes, SourceSpan value) {
   const auto previous_newline = value.begin == 0 ? std::string_view::npos : bytes.rfind('\n', value.begin - 1);
-  const std::size_t line = previous_newline == std::string_view::npos ? 0 : previous_newline + 1;
+  const std::size_t line = previous_newline == std::string_view::npos ? contentStart(bytes) : previous_newline + 1;
   char quote = 0;
   bool escape = false;
   std::size_t equal = std::string_view::npos;
@@ -109,24 +96,26 @@ std::optional<SourceSpan> assignment(std::string_view bytes, SourceSpan value) {
   return SourceSpan{.begin = line, .end = value.end};
 }
 
-void collect(const toml::table& table, const KeyPath& prefix, DocumentSnapshot& snapshot) {
+void collect(const toml::table& table, const KeyPath& prefix, DocumentSnapshot& snapshot, const SourceIndex& index) {
   for (const auto& [key, node] : table) {
     auto path = prefix;
     path.emplace_back(key.str());
     if (node.is_table() && !node.as_table()->is_inline()) {
-      collect(*node.as_table(), path, snapshot);
+      collect(*node.as_table(), path, snapshot, index);
       continue;
     }
     const auto source = node.source();
     const SourceSpan span{
-        .begin = offset(snapshot.revision.bytes, source.begin),
-        .end = offset(snapshot.revision.bytes, source.end),
+        .begin = index.offset(source.begin),
+        .end = index.offset(source.end),
     };
     snapshot.overrides.emplace(
         path,
-        DocumentEntry{.value = valueOf(node), .source = span, .assignment = assignment(snapshot.revision.bytes, span)});
+        DocumentEntry{.value = valueOf(node),
+                      .source = span,
+                      .assignment = table.is_inline() ? std::nullopt : assignment(snapshot.revision.bytes, span)});
     if (node.is_table()) {
-      collect(*node.as_table(), path, snapshot);
+      collect(*node.as_table(), path, snapshot, index);
     }
   }
 }
@@ -218,7 +207,7 @@ Result<DocumentSnapshot> parseDocument(std::string_view bytes, const std::filesy
   try {
     const auto table = toml::parse(bytes, path.string());
     DocumentSnapshot result{.path = path, .revision = {.exists = true, .bytes = std::string{bytes}}, .overrides = {}};
-    collect(table, {}, result);
+    collect(table, {}, result, SourceIndex{bytes});
     return Result<DocumentSnapshot>::success(std::move(result));
   } catch (const toml::parse_error& failure) {
     auto diagnostic = error(std::string{failure.description()}, path);
@@ -391,10 +380,10 @@ bool headerMatches(std::string_view statement, const KeyPath& parent) {
 
 std::optional<std::size_t> insertionPoint(const DocumentSnapshot& current, const KeyPath& parent) {
   if (parent.empty()) {
-    return 0;
+    return contentStart(current.revision.bytes);
   }
   const auto& original = current.revision.bytes;
-  for (std::size_t line = 0; line < original.size();) {
+  for (std::size_t line = contentStart(original); line < original.size();) {
     const auto end = original.find('\n', line);
     const auto next = end == std::string::npos ? original.size() : end + 1;
     // Skip apparent headers inside every multiline value source span.
@@ -416,12 +405,12 @@ void planInsertions(const DocumentSnapshot& current, std::map<KeyPath, std::stri
   for (auto& [parent, text] : insertions) {
     const auto point = insertionPoint(current, parent);
     if (point) {
-      if (*point != 0 && original[*point - 1] != '\n') {
+      if (*point != contentStart(original) && original[*point - 1] != '\n') {
         text.insert(0, newline);
       }
       replacements.push_back({.span = {.begin = *point, .end = *point}, .text = text});
     } else {
-      const std::string separator = !original.empty() && original.back() != '\n' ? newline : "";
+      const std::string separator = original.size() > contentStart(original) && original.back() != '\n' ? newline : "";
       std::string addition = separator;
       addition += '[';
       addition += keyText(parent);
@@ -573,18 +562,18 @@ std::size_t lineEnd(const std::string& bytes, std::size_t pos) {
 
 // A table's source ends at its header. Walk actual values so header-like
 // lines inside multiline strings and arrays cannot split an entry.
-std::size_t blockEnd(const std::string& bytes, const toml::table& table) {
-  auto end = lineEnd(bytes, offset(bytes, table.source().end));
+std::size_t blockEnd(const SourceIndex& index, const std::string& bytes, const toml::table& table) {
+  auto end = lineEnd(bytes, index.offset(table.source().end));
   for (const auto& [key, node] : table) {
     if (node.is_table() && !node.as_table()->is_inline()) {
-      end = std::max(end, blockEnd(bytes, *node.as_table()));
+      end = std::max(end, blockEnd(index, bytes, *node.as_table()));
     } else if (node.is_array_of_tables() && !node.as_array()->empty() &&
                !node.as_array()->front().as_table()->is_inline()) {
       for (const auto& child : *node.as_array()) {
-        end = std::max(end, blockEnd(bytes, *child.as_table()));
+        end = std::max(end, blockEnd(index, bytes, *child.as_table()));
       }
     } else {
-      end = std::max(end, lineEnd(bytes, offset(bytes, node.source().end)));
+      end = std::max(end, lineEnd(bytes, index.offset(node.source().end)));
     }
   }
   return end;
@@ -592,10 +581,10 @@ std::size_t blockEnd(const std::string& bytes, const toml::table& table) {
 
 std::size_t leadingComments(const std::string& bytes, std::size_t start) {
   const auto line = bytes.rfind('\n', start);
-  start = line == std::string::npos ? 0 : line + 1;
-  while (start > 1) {
+  start = line == std::string::npos ? contentStart(bytes) : line + 1;
+  while (start > contentStart(bytes) + 1) {
     const auto prev = bytes.rfind('\n', start - 2);
-    const auto begin = prev == std::string::npos ? 0 : prev + 1;
+    const auto begin = prev == std::string::npos ? contentStart(bytes) : prev + 1;
     const auto first = bytes.find_first_not_of(" \t", begin);
     if (first >= start || bytes[first] != '#') {
       break;
@@ -611,7 +600,8 @@ struct Layout {
   std::vector<SourceSpan> rows;
 };
 
-std::optional<Layout> layout(const DocumentSnapshot& doc, const KeyPath& key, const toml::table& root) {
+std::optional<Layout> layout(const SourceIndex& index, const DocumentSnapshot& doc, const KeyPath& key,
+                             const toml::table& root) {
   const auto& bytes = doc.revision.bytes;
   Layout result;
   const auto* node = lookup(root, key);
@@ -628,11 +618,11 @@ std::optional<Layout> layout(const DocumentSnapshot& doc, const KeyPath& key, co
     if (!item.is_table() || item.as_table()->is_inline() != result.literal) {
       return {};
     }
-    auto begin = offset(bytes, item.source().begin);
-    auto end = offset(bytes, item.source().end);
+    auto begin = index.offset(item.source().begin);
+    auto end = index.offset(item.source().end);
     if (!result.literal) {
       begin = leadingComments(bytes, begin);
-      end = blockEnd(bytes, *item.as_table());
+      end = blockEnd(index, bytes, *item.as_table());
       if (!result.rows.empty() && bytes.find_first_not_of(" \t\r\n", result.rows.back().end) < begin) {
         return {};
       }
@@ -664,16 +654,16 @@ std::optional<std::string> newRow(const TableRow& row, const KeyPath& key, bool 
   return literal ? text + " }" : text;
 }
 
-std::optional<SourceSpan> fieldSpan(const std::string& bytes, const toml::table& table, const KeyPath& field,
-                                    const toml::node& node, bool remove) {
-  auto begin = offset(bytes, node.source().begin);
-  auto end = offset(bytes, node.source().end);
+std::optional<SourceSpan> fieldSpan(const SourceIndex& index, const std::string& bytes, const toml::table& table,
+                                    const KeyPath& field, const toml::node& node, bool remove) {
+  auto begin = index.offset(node.source().begin);
+  auto end = index.offset(node.source().end);
   if (remove) {
     if (table.is_inline()) {
       if (field.size() != 1) {
         return {};
       }
-      begin = offset(bytes, table.find(field.front())->first.source().begin);
+      begin = index.offset(table.find(field.front())->first.source().begin);
       auto next = bytes.find_first_not_of(" \t", end);
       auto prev = bytes.find_last_not_of(" \t", begin - 1);
       if (next < bytes.size() && bytes[next] == ',') {
@@ -694,11 +684,11 @@ std::optional<SourceSpan> fieldSpan(const std::string& bytes, const toml::table&
   }
   return SourceSpan{.begin = begin, .end = end};
 }
-void addFields(std::vector<Replacement>& changes, std::string extra, const toml::table& table, SourceSpan span,
-               const std::string& bytes, const std::string& newline) {
+void addFields(const SourceIndex& index, std::vector<Replacement>& changes, std::string extra, const toml::table& table,
+               SourceSpan span, const std::string& bytes, const std::string& newline) {
   const auto literal = table.is_inline();
   if (!extra.empty()) {
-    auto pos = literal ? span.end - 1 : lineEnd(bytes, offset(bytes, table.source().end));
+    auto pos = literal ? span.end - 1 : lineEnd(bytes, index.offset(table.source().end));
     if (!literal && (pos != 0U) && bytes[pos - 1] != '\n') {
       extra.insert(0, newline);
     }
@@ -715,8 +705,9 @@ void appendField(std::string& extra, const KeyPath& field, const Value& value, b
     extra += newline;
   }
 }
-std::optional<std::string> renderRow(const DocumentSnapshot& doc, const Layout& source, const toml::table& root,
-                                     const TableRow& row, const KeyPath& key, const std::string& newline) {
+std::optional<std::string> renderRow(const SourceIndex& index, const DocumentSnapshot& doc, const Layout& source,
+                                     const toml::table& root, const TableRow& row, const KeyPath& key,
+                                     const std::string& newline) {
   const auto& bytes = doc.revision.bytes;
   const auto literal = source.literal;
   if (!row.source) {
@@ -742,13 +733,13 @@ std::optional<std::string> renderRow(const DocumentSnapshot& doc, const Layout& 
     if (node->is_table() && !node->as_table()->is_inline()) {
       return {};
     }
-    const auto range = fieldSpan(bytes, table, field, *node, !value);
+    const auto range = fieldSpan(index, bytes, table, field, *node, !value);
     if (!range) {
       return {};
     }
     changes.push_back({.span = *range, .text = value ? encode(*value) : std::string{}});
   }
-  addFields(changes, extra, table, span, bytes, newline);
+  addFields(index, changes, extra, table, span, bytes, newline);
   std::ranges::sort(changes, [](const auto& left, const auto& right) { return left.span.begin > right.span.begin; });
   auto limit = span.end;
   for (const auto& change : changes) {
@@ -834,7 +825,8 @@ std::optional<std::string> render(const DocumentSnapshot& doc, const TableEdit& 
                                   Entries& expected) {
   const auto& bytes = doc.revision.bytes;
   const auto root = toml::parse(bytes);
-  const auto source = layout(doc, edit.key, root);
+  const SourceIndex index(bytes);
+  const auto source = layout(index, doc, edit.key, root);
   if (!source) {
     return {};
   }
@@ -858,7 +850,7 @@ std::optional<std::string> render(const DocumentSnapshot& doc, const TableEdit& 
       }
     }
     expected.push_back(std::move(fields));
-    auto text = renderRow(doc, *source, root, row, edit.key, newline);
+    auto text = renderRow(index, doc, *source, root, row, edit.key, newline);
     if (!text) {
       return {};
     }
@@ -900,14 +892,15 @@ std::optional<std::string> replaceTables(const DocumentSnapshot& target, const K
   if (literal != dest.literal) {
     if (literal) {
       bytes.erase(dest.span.begin, dest.span.end - dest.span.begin);
-      bytes.insert(0, spelling(key) + " = " + replacement + (bytes.find("\r\n") == std::string::npos ? "\n" : "\r\n"));
+      bytes.insert(contentStart(bytes),
+                   spelling(key) + " = " + replacement + (bytes.find("\r\n") == std::string::npos ? "\n" : "\r\n"));
     } else {
       const auto& entry = target.overrides.at(key);
       if (!entry.assignment) {
         return std::nullopt;
       }
       bytes.erase(entry.assignment->begin, entry.assignment->end - entry.assignment->begin);
-      if (!bytes.empty() && bytes.back() != '\n') {
+      if (bytes.size() > contentStart(bytes) && bytes.back() != '\n') {
         bytes += '\n';
       }
       bytes += replacement;
@@ -916,7 +909,7 @@ std::optional<std::string> replaceTables(const DocumentSnapshot& target, const K
   }
   if (!dest.literal && !replacement.empty()) {
     const std::string newline = bytes.find("\r\n") == std::string::npos ? "\n" : "\r\n";
-    if (dest.span.begin != 0 && bytes[dest.span.begin - 1] != '\n') {
+    if (dest.span.begin != contentStart(bytes) && bytes[dest.span.begin - 1] != '\n') {
       replacement.insert(0, newline);
     }
     if (dest.span.end < bytes.size() && replacement.back() != '\n') {
@@ -929,7 +922,8 @@ std::optional<std::string> replaceTables(const DocumentSnapshot& target, const K
 std::optional<DocumentSnapshot> applyTables(const DocumentSnapshot& target, const KeyPath& key, const std::string& text,
                                             const Entries& expected) {
   auto root = toml::parse(target.revision.bytes);
-  auto dest = layout(target, key, root);
+  const SourceIndex index(target.revision.bytes);
+  auto dest = layout(index, target, key, root);
   if (!dest) {
     return {};
   }
@@ -1011,8 +1005,9 @@ SaveResult patchNamedTables(const DocumentSnapshot& current, const NamedTableEdi
     const auto* node = lookup(root, table.key);
     if (!node) continue;  // Dotted assignments without an explicit header.
     if (!table.key.empty() && node->is_table() && node->as_table()->empty() && !node->as_table()->is_inline()) {
-      const auto begin = offset(bytes, node->source().begin);
-      const auto end = offset(bytes, node->source().end);
+      const SourceIndex index(bytes);
+      const auto begin = index.offset(node->source().begin);
+      const auto end = index.offset(node->source().end);
       if (headerMatches(std::string_view(bytes).substr(begin, end - begin), table.key)) {
         bytes.erase(begin, end - begin);
         auto parsed = parseDocument(bytes, current.path);

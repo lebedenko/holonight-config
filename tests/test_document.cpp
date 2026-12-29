@@ -665,3 +665,24 @@ TEST_CASE(nan_comparisons_and_final_table_warnings) {
   EXPECT_EQ(result.status, SaveStatus::Success);
   EXPECT_EQ(result.diagnostics.front().message, "after");
 }
+
+TEST_CASE(bom_preservation_in_source_spans_and_insertions) {
+  const std::string bom = "\xEF\xBB\xBF";
+  const auto doc = snapshot(bom + "'é'=1 # ok\r\n[n]\r\nx=1\r\n");
+  auto result = patchDocument(doc, {set(doc, {"é"}, Value{2})});
+  EXPECT_EQ(result.status, SaveStatus::Success);
+  EXPECT_EQ(result.snapshot->revision.bytes, bom + "'é'=2 # ok\r\n[n]\r\nx=1\r\n");
+  result = patchDocument(doc, {{{"é"}, Value{1}, {}}});
+  EXPECT_EQ(result.snapshot->revision.bytes, bom + " # ok\r\n[n]\r\nx=1\r\n");
+  result = patchDocument(doc, {set(doc, {"a"}, Value{3})});
+  EXPECT_TRUE(result.snapshot->revision.bytes.starts_with(bom + "'a' = 3\r\n"));
+  result = patchDocument(snapshot(bom), {{{"a"}, {}, Value{3}}});
+  EXPECT_EQ(result.snapshot->revision.bytes, bom + "'a' = 3\n");
+  const auto named = snapshot(bom + "[n]\r\nx=1\r\n");
+  result = patchNamedTables(named, {{{"n"}, namedFields(named, {"n"}), true}}, {});
+  EXPECT_EQ(result.status, SaveStatus::Success);
+  EXPECT_EQ(result.snapshot->revision.bytes, bom + "\r\n\r\n");
+  const auto rows = snapshot(bom + "[[rows]]\r\nx='é'\r\n");
+  result = patchTables(rows, {{"rows"}, rows, {{0, {{{"x"}, Value{1}}}}}, {}});
+  EXPECT_EQ(result.snapshot->revision.bytes, bom + "[[rows]]\r\nx=1\r\n");
+}
