@@ -3,7 +3,13 @@
 #pragma once
 #include "holonight/config/document.h"
 
+#include <filesystem>
+#include <map>
 #include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
 namespace HoloNight::Config {
 struct ShortcutProfile {
   bool enabled = false;
@@ -15,10 +21,10 @@ struct ShortcutProfile {
   std::map<std::string, std::string> names;
   bool operator==(const ShortcutProfile&) const = default;
 };
-Result<std::filesystem::path> resolveShortcutsPath();
-Result<ShortcutProfile> decodeShortcuts(const DocumentSnapshot&);
-Result<ShortcutProfile> readShortcuts();
-Result<std::string> normalizeShortcut(std::string_view);
-Result<std::vector<std::string>> parseShortcutCommand(std::string_view);
-StagedSaveResult stageShortcuts(const DocumentSnapshot&, const ShortcutProfile&);
+[[nodiscard]] Result<std::filesystem::path> resolveShortcutsPath();
+[[nodiscard]] Result<ShortcutProfile> decodeShortcuts(const DocumentSnapshot&);
+[[nodiscard]] Result<ShortcutProfile> readShortcuts();
+[[nodiscard]] Result<std::string> normalizeShortcut(std::string_view);
+[[nodiscard]] Result<std::vector<std::string>> parseShortcutCommand(std::string_view);
+[[nodiscard]] StagedSaveResult stageShortcuts(const DocumentSnapshot&, const ShortcutProfile&);
 }  // namespace HoloNight::Config

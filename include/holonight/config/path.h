@@ -3,6 +3,7 @@
 #include "holonight/config/result.h"
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 

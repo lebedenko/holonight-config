@@ -109,7 +109,9 @@ TEST_CASE(atomic_writer_round_trips_all_control_characters) {
   for (int code = 0; code <= 31; ++code) {
     value.theme.accent += static_cast<char>(code);
   }
-  value.theme.accent += "\x7f" "é";
+  value.theme.accent +=
+      "\x7f"
+      "é";
   EXPECT_TRUE(writeAtomically(value, path));
   const auto loaded = load(path);
   EXPECT_TRUE(loaded);

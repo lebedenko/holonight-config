@@ -3,6 +3,9 @@
 #pragma once
 #include "holonight/config/document.h"
 #include "holonight/config/path.h"
+
+#include <filesystem>
+
 namespace HoloNight::Config {
 enum class InputProfile : unsigned char { Standard, VimNavigation };
 [[nodiscard]] DocumentSchema inputDocumentSchema();

@@ -6,6 +6,10 @@ int main() {
   if (!snapshot) {
     return 1;
   }
+  const auto navigation = decodeInputDocument(*snapshot.value);
+  if (!navigation || *navigation.value != InputProfile::Standard) return 7;
+  const auto shortcut = normalizeShortcut("alt+Enter");
+  if (!shortcut || *shortcut.value != "Alt+Return") return 8;
   TableEdit edit{
       .key = {"items"},
       .baseline = *snapshot.value,

@@ -3,6 +3,9 @@
 #include "holonight/config/appearance.h"
 #include "holonight/config/document.h"
 
+#include <cstdint>
+#include <filesystem>
+
 namespace HoloNight::Config {
 inline constexpr std::int64_t kEditingDocumentVersion = 2;
 struct AppearanceDocument {

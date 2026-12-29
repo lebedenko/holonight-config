@@ -2,11 +2,16 @@
 
 #include "holonight/config/result.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
+#include <vector>
 
 namespace HoloNight::Config {
 

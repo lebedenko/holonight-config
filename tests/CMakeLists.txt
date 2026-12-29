@@ -23,3 +23,15 @@ add_test(NAME holonight_config_consumer_test
 # Its isolated install/run acceptance remains in holonight_config_consumer_test.
 add_library(holonight_config_consumer_compile OBJECT consumer/main.cpp)
 target_link_libraries(holonight_config_consumer_compile PRIVATE HoloNight::Config)
+
+# Compile each installed header first in a separate translation unit.
+file(GLOB public_headers CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/include/holonight/config/*.h")
+list(FILTER public_headers EXCLUDE REGEX "/test_support[.]h$")
+add_library(config_public_headers OBJECT)
+target_link_libraries(config_public_headers PRIVATE HoloNight::Config)
+foreach(header IN LISTS public_headers)
+    get_filename_component(name "${header}" NAME)
+    set(probe "${CMAKE_CURRENT_BINARY_DIR}/standalone_${name}.cpp")
+    file(GENERATE OUTPUT "${probe}" CONTENT "#include <holonight/config/${name}>\n")
+    target_sources(config_public_headers PRIVATE "${probe}")
+endforeach()
