@@ -29,3 +29,25 @@ an independently installed package in the shared image and is not owned by our i
 
 Routine fixes need tests and a commit explanation. Substantial designs use one SDD;
 cross-project work uses one umbrella contract note. Keep execution logs out of Git.
+
+## Configuration benchmarks
+
+The [remediation design](docs/sdd/config-remediation.md) covers source indexing, storage
+and regression criteria. Native checks used toml++ 3.5.2 and pinned container checks used
+3.5.1. Discovery still uses pkg-config without a new version constraint.
+
+```sh
+cmake -S . -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DHOLONIGHT_CONFIG_BUILD_BENCHMARKS=ON
+cmake --build build/bench --target config_benchmark
+build/bench/config_benchmark | tee build/bench/results
+```
+
+Commit `68b58ed` adds the benchmark to the original `b1add5e` implementation.
+Run both revisions on the same idle machine with the same toolchain and filesystem.
+The benchmark reports median microseconds per operation after one warm-up and seven
+measured samples. The key count describes dense assignments alongside a fixed Unicode
+multiline value, a named table and an ordered collection. Batch edits change every tenth key.
+The save column includes locking, replacement and sync. Appearance decoding uses a complete
+v2 document. Lookup and appearance samples repeat short calls to reduce timer noise.
+The target is opt-in, uninstalled and outside timing-sensitive CI checks.

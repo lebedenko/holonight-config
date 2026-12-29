@@ -46,6 +46,10 @@ Persisted v1 documents require `version` and the `theme`, `typography`, `icons`,
 unknown, missing, duplicate, incorrectly typed, invalid, and unsupported-version fields reject the complete
 document. A missing file succeeds with the shared defaults and `LoadOrigin::Default`; a present invalid file fails.
 
+Both versions require TOML integers for the version and font sizes, strings for identifiers
+and style names, and finite integers or floats within range for scales and optional dimensions.
+Booleans never count as numbers. The v1 serializer escapes control characters in strings.
+
 Schema changes require an explicit document-version decoder. Existing meanings and defaults must not be changed
 silently, and serializers emit only the version they implement. Legacy HoloNight configuration files and
 field-specific environment variables are intentionally outside this package.
@@ -82,21 +86,27 @@ there is no whole-document overwrite option.
 
 The TOML editor uses toml++ source spans and lexical inspection to replace only selected
 values or remove their assignments. It retains surrounding comments and sections, including
-comments within reset arrays. Arrays and inline tables are whole values. Arrays of tables
-are whole conflict values; their replacement and edits inside inline tables currently return
-`UnsupportedPatch`. Insertion into unsupported table arrangements also fails unchanged.
+comments within reset arrays, the original UTF-8 BOM and line endings. Replace an entire
+inline table, including nested tables, or an array of inline tables with an `AggregateValue`.
+Use `patchTables()` or `saveTables()` for ordered arrays of tables written with double
+brackets. Scalar replacements of these arrays, individual inline member changes and
+unsupported table layouts return `UnsupportedPatch`.
 Every candidate is reparsed and schema-validated before writing. Unknown fields remain in
 place unless a schema explicitly rejects them. Aggregate literals are parsed and normalized
 before comparison; adding extra assignments through a literal is rejected.
+
+Generic edits treat two NaN values as equal for conflict detection. Revision checks still
+compare exact bytes and existence. Prefer snapshots from `parseDocument()` or `readDocument()`.
+When constructing one manually, keep the bytes, existence flag, values and byte spans consistent.
 
 Snapshots include individual inline-table members and their source locations for accurate
 override status; editing those members remains unsupported. `resolveDocumentTarget()` resolves
 physical targets without creating files, including dangling file and directory symlinks.
 Saving follows existing symlinks to their physical target and rechecks both that target and
 the exact content revision immediately before replacement. Existing permission bits survive;
-new files have mode `0600`. A same-directory temporary file is fully written and synced,
-renamed, then the parent directory is synced. `StorageFailure` leaves the destination
-unreplaced; `DurabilityFailure` includes the snapshot already replaced on disk and means the
+new files have mode `0600`. The writer completes the temporary file, applies permissions,
+syncs it and checks that it closed successfully before rechecking the destination and renaming.
+It then syncs the parent directory. `StorageFailure` leaves the destination unchanged. `DurabilityFailure` includes the snapshot already replaced on disk and means the
 directory sync failed. Callers must account for that partial durability outcome.
 
 The lock coordinates participating writers only. An arbitrary editor can still write between
