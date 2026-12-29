@@ -22,9 +22,9 @@ struct ShortcutProfile {
   bool operator==(const ShortcutProfile&) const = default;
 };
 [[nodiscard]] Result<std::filesystem::path> resolveShortcutsPath();
-[[nodiscard]] Result<ShortcutProfile> decodeShortcuts(const DocumentSnapshot&);
+[[nodiscard]] Result<ShortcutProfile> decodeShortcuts(const DocumentSnapshot& doc);
 [[nodiscard]] Result<ShortcutProfile> readShortcuts();
-[[nodiscard]] Result<std::string> normalizeShortcut(std::string_view);
-[[nodiscard]] Result<std::vector<std::string>> parseShortcutCommand(std::string_view);
-[[nodiscard]] StagedSaveResult stageShortcuts(const DocumentSnapshot&, const ShortcutProfile&);
+[[nodiscard]] Result<std::string> normalizeShortcut(std::string_view input);
+[[nodiscard]] Result<std::vector<std::string>> parseShortcutCommand(std::string_view command);
+[[nodiscard]] StagedSaveResult stageShortcuts(const DocumentSnapshot& baseline, const ShortcutProfile& profile);
 }  // namespace HoloNight::Config
