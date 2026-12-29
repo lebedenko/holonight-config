@@ -101,3 +101,17 @@ TEST_CASE(environment_load_uses_injected_path_without_mutating_process_environme
   EXPECT_TRUE(writeAtomically(defaults(), expected));
   EXPECT_EQ(load(environment).value->origin, LoadOrigin::File);
 }
+
+TEST_CASE(atomic_writer_round_trips_all_control_characters) {
+  TestSupport::TemporaryDirectory directory;
+  const auto path = directory.child("controls.toml");
+  auto value = defaults();
+  for (int code = 0; code <= 31; ++code) {
+    value.theme.accent += static_cast<char>(code);
+  }
+  value.theme.accent += "\x7f" "é";
+  EXPECT_TRUE(writeAtomically(value, path));
+  const auto loaded = load(path);
+  EXPECT_TRUE(loaded);
+  EXPECT_EQ(loaded.value->appearance, value);
+}

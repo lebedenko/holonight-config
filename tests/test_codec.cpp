@@ -117,3 +117,18 @@ TEST_CASE(serializer_normalizes_api_strings_and_rejects_invalid_utf8) {
   value.icons.cursor = std::string{"\xC0\xAF", 2};
   EXPECT_FALSE(serialize(value));
 }
+
+TEST_CASE(appearance_requires_exact_toml_types) {
+  for (const auto& [field, replacement] : std::vector<std::pair<std::string, std::string>>{
+           {"version = 1", "version = true"},
+           {"version = 1", "version = 1.0"},
+           {"ui_size = 12", "ui_size = 12.0"},
+           {"scale = 1.0", "scale = true"},
+           {"style = \"inherit\"", "style = 1"},
+           {"style = \"inherit\"", "style = 'inherit'\nbase_radius = false"},
+       }) {
+    auto text = TestSupport::validDocument();
+    text.replace(text.find(field), field.size(), replacement);
+    EXPECT_FALSE(parse(text));
+  }
+}

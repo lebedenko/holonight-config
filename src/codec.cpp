@@ -58,7 +58,7 @@ std::optional<T> requiredValue(const toml::table& table, std::string_view key, s
     diagnostics.push_back(diagnostic(ErrorCode::ValidationError, "missing field " + std::string{qualified}, path));
     return std::nullopt;
   }
-  auto value = node->value<T>();
+  auto value = node->value_exact<T>();
   if (!value.has_value()) {
     const auto source = node->source();
     diagnostics.push_back(diagnostic(ErrorCode::ValidationError, "invalid type for " + std::string{qualified}, path,
@@ -74,10 +74,10 @@ std::optional<double> requiredNumber(const toml::table& table, std::string_view 
     diagnostics.push_back(diagnostic(ErrorCode::ValidationError, "missing field " + std::string{qualified}, path));
     return std::nullopt;
   }
-  if (const auto floating = node->value<double>(); floating.has_value()) {
+  if (const auto floating = node->value_exact<double>(); floating.has_value()) {
     return floating;
   }
-  if (const auto integer = node->value<std::int64_t>(); integer.has_value()) {
+  if (const auto integer = node->value_exact<std::int64_t>(); integer.has_value()) {
     return static_cast<double>(*integer);
   }
   const auto source = node->source();
@@ -112,7 +112,14 @@ std::string quote(std::string_view value) {
         result += "\\r";
         break;
       default:
-        result += static_cast<char>(character);
+        if (character < 0x20 || character == 0x7F) {
+          constexpr std::string_view digits = "0123456789ABCDEF";
+          result += "\\u00";
+          result += digits[character >> 4U];
+          result += digits[character & 0xFU];
+        } else {
+          result += static_cast<char>(character);
+        }
         break;
     }
   }
