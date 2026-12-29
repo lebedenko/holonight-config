@@ -117,3 +117,9 @@ add_custom_target(tidy
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   VERBATIM
 )
+
+option(HOLONIGHT_CONFIG_BUILD_BENCHMARKS "Build configuration performance benchmarks" OFF)
+if(HOLONIGHT_CONFIG_BUILD_BENCHMARKS)
+    add_executable(config_benchmark benchmarks/document.cpp src/test_support.cpp)
+    target_link_libraries(config_benchmark PRIVATE HoloNight::Config)
+endif()
