@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <toml++/toml.hpp>
 
@@ -126,8 +127,15 @@ bool equivalent(const Value& left, const Value& right) {
   return left == right || (a != nullptr && b != nullptr && std::isnan(*a) && std::isnan(*b));
 }
 
-bool equivalent(const std::optional<Value>& left, const std::optional<Value>& right) {
-  return left && right ? equivalent(*left, *right) : !left && !right;
+const Value* findValue(const DocumentSnapshot& doc, const KeyPath& key) {
+  const auto it = doc.overrides.find(key);
+  return it == doc.overrides.end() ? nullptr : &it->second.value;
+}
+
+const Value* pointer(const std::optional<Value>& value) { return value ? &*value : nullptr; }
+
+bool equivalent(const Value* left, const Value* right) {
+  return left == right || (left != nullptr && right != nullptr && equivalent(*left, *right));
 }
 
 bool sameFields(const TableFields& left, const TableFields& right) {
@@ -258,9 +266,9 @@ Result<DocumentSnapshot> readDocument(const std::filesystem::path& path) {
 std::vector<Diagnostic> validateDocument(const DocumentSnapshot& snapshot, const DocumentSchema& schema) {
   std::vector<Diagnostic> diagnostics;
   for (const auto& field : schema.fields) {
-    auto value = snapshot.value(field.key);
+    const auto* value = findValue(snapshot, field.key);
     if (!value) {
-      value = field.default_value;
+      value = pointer(field.default_value);
     }
     if (!value) {
       continue;
@@ -306,21 +314,22 @@ Result<EditBatch> normalizeEdits(const EditBatch& edits, const std::filesystem::
 }
 
 bool planEdit(const DocumentSnapshot& current, const Edit& edit, std::vector<Replacement>& replacements,
-              std::map<KeyPath, std::string>& insertions, SaveResult& result, ArrayComments comments) {
-  const auto disk = current.value(edit.key);
-  if (equivalent(disk, edit.pending)) {
+              std::map<KeyPath, std::string>& insertions, SaveResult& result, ArrayComments comments,
+              const std::string& line_break) {
+  const auto* disk = findValue(current, edit.key);
+  if (equivalent(disk, pointer(edit.pending))) {
     return true;
   }
-  if (!equivalent(disk, edit.baseline)) {
-    result.conflicts.push_back({.key = edit.key, .baseline = edit.baseline, .disk = disk, .pending = edit.pending});
+  if (!equivalent(disk, pointer(edit.baseline))) {
+    result.conflicts.push_back(
+        {.key = edit.key, .baseline = edit.baseline, .disk = current.value(edit.key), .pending = edit.pending});
     return true;
   }
   const auto entry = current.overrides.find(edit.key);
   if (entry == current.overrides.end()) {
     if (edit.pending) {
       KeyPath parent(edit.key.begin(), edit.key.end() - 1);
-      const std::string newline = current.revision.bytes.find("\r\n") == std::string::npos ? "\n" : "\r\n";
-      insertions[parent] += keyText({edit.key.back()}) + " = " + encode(*edit.pending) + newline;
+      insertions[parent] += keyText({edit.key.back()}) + " = " + encode(*edit.pending) + line_break;
     }
     return true;
   }
@@ -349,120 +358,108 @@ bool planEdit(const DocumentSnapshot& current, const Edit& edit, std::vector<Rep
 
 bool planEdits(const DocumentSnapshot& current, const EditBatch& batch, std::vector<Replacement>& replacements,
                std::map<KeyPath, std::string>& insertions, SaveResult& result, ArrayComments comments) {
-  std::vector<KeyPath> keys;
+  const std::string line_break = current.revision.bytes.find("\r\n") == std::string::npos ? "\n" : "\r\n";
+  std::set<KeyPath> keys;
   for (const auto& edit : batch) {
-    if (edit.key.empty() || std::ranges::find(keys, edit.key) != keys.end()) {
+    if (edit.key.empty() || !keys.insert(edit.key).second) {
       result.diagnostics.push_back(error("empty or duplicate edit key", current.path));
       return false;
     }
-    keys.push_back(edit.key);
-    if (!planEdit(current, edit, replacements, insertions, result, comments)) {
+    if (!planEdit(current, edit, replacements, insertions, result, comments, line_break)) {
       return false;
     }
   }
   return true;
 }
 
-bool headerMatches(std::string_view statement, const KeyPath& parent) {
+std::optional<KeyPath> headerPath(std::string_view statement) {
   const auto first = statement.find_first_not_of(" \t\r\n");
   if (first == std::string_view::npos || statement[first] != '[' || statement.substr(first, 2) == "[[") {
-    return false;
+    return {};
   }
   // Let toml++ decode header paths, including quoted keys containing dots.
   const auto probe = parseDocument(std::string{statement} + "\n\"__hn_probe\" = 0\n");
   if (!probe || probe.value->overrides.size() != 1) {
-    return false;
+    return {};
   }
   auto path = probe.value->overrides.begin()->first;
   path.pop_back();
-  return path == parent;
+  return path;
 }
 
-std::optional<std::size_t> insertionPoint(const DocumentSnapshot& current, const KeyPath& parent) {
-  if (parent.empty()) {
-    return contentStart(current.revision.bytes);
+std::map<KeyPath, std::size_t> insertionPoints(const DocumentSnapshot& current) {
+  const std::string_view bytes = current.revision.bytes;
+  std::map<KeyPath, std::size_t> points;
+  std::vector<SourceSpan> spans;
+  for (const auto& [key, entry] : current.overrides) {
+    const auto span = entry.source;
+    if (bytes.substr(span.begin, span.end - span.begin).find('\n') != std::string_view::npos) spans.push_back(span);
   }
-  const auto& original = current.revision.bytes;
-  for (std::size_t line = contentStart(original); line < original.size();) {
-    const auto end = original.find('\n', line);
-    const auto next = end == std::string::npos ? original.size() : end + 1;
-    // Skip apparent headers inside every multiline value source span.
-    const bool in_value = std::ranges::any_of(current.overrides, [line](const auto& item) {
-      return line > item.second.source.begin && line < item.second.source.end;
-    });
-    if (!in_value && headerMatches(std::string_view{original}.substr(line, next - line), parent)) {
-      return next;
+  std::ranges::sort(spans, {}, &SourceSpan::begin);
+  auto span = spans.begin();
+  std::size_t covered = 0;
+  for (auto line = contentStart(bytes); line < bytes.size();) {
+    while (span != spans.end() && span->begin < line) {
+      covered = std::max(covered, span->end);
+      ++span;
+    }
+    const auto end = bytes.find('\n', line);
+    const auto next = end == std::string_view::npos ? bytes.size() : end + 1;
+    if (line >= covered) {
+      if (auto path = headerPath(bytes.substr(line, next - line))) points.emplace(std::move(*path), next);
     }
     line = next;
   }
-  return std::nullopt;
+  return points;
 }
 
-void planInsertions(const DocumentSnapshot& current, std::map<KeyPath, std::string>& insertions,
+void planInsertions(const DocumentSnapshot& current, const std::map<KeyPath, std::string>& insertions,
                     std::vector<Replacement>& replacements) {
+  if (insertions.empty()) return;
   const auto& original = current.revision.bytes;
   const std::string newline = original.find("\r\n") == std::string::npos ? "\n" : "\r\n";
-  for (auto& [parent, text] : insertions) {
-    const auto point = insertionPoint(current, parent);
-    if (point) {
-      if (*point != contentStart(original) && original[*point - 1] != '\n') {
-        text.insert(0, newline);
-      }
-      replacements.push_back({.span = {.begin = *point, .end = *point}, .text = text});
-    } else {
-      const std::string separator = original.size() > contentStart(original) && original.back() != '\n' ? newline : "";
-      std::string addition = separator;
-      addition += '[';
-      addition += keyText(parent);
-      addition += ']';
-      addition += newline;
-      addition += text;
-      replacements.push_back({.span = {.begin = original.size(), .end = original.size()}, .text = std::move(addition)});
-    }
+  std::map<KeyPath, std::size_t> points;
+  if (!insertions.rbegin()->first.empty()) points = insertionPoints(current);
+  points[{}] = contentStart(original);
+  std::map<std::size_t, std::string> groups;
+  for (const auto& [parent, text] : insertions) {
+    const auto found = points.find(parent);
+    const auto pos = found == points.end() ? original.size() : found->second;
+    auto& group = groups[pos];
+    if (pos != contentStart(original) && original[pos - 1] != '\n') group += newline;
+    if (found == points.end()) group += '[' + keyText(parent) + ']' + newline;
+    group += text;
   }
-}
-
-void coalesceInsertions(std::vector<Replacement>& replacements) {
-  // Keep root assignments before table headers when several patches share EOF.
-  for (std::size_t i = 0; i < replacements.size(); ++i) {
-    if (replacements[i].span.begin != replacements[i].span.end) {
-      continue;
-    }
-    for (std::size_t j = i + 1; j < replacements.size();) {
-      if (replacements[j].span == replacements[i].span) {
-        replacements[i].text += replacements[j].text;
-        replacements.erase(replacements.begin() + static_cast<std::ptrdiff_t>(j));
-      } else {
-        ++j;
-      }
-    }
-  }
+  for (auto& [pos, text] : groups) replacements.push_back({{pos, pos}, std::move(text)});
 }
 
 Result<DocumentSnapshot> applyReplacements(const DocumentSnapshot& current, std::vector<Replacement>& replacements,
                                            const EditBatch& batch) {
-  coalesceInsertions(replacements);
   std::ranges::sort(replacements, [](const auto& left, const auto& right) {
     if (left.span.begin != right.span.begin) {
-      return left.span.begin > right.span.begin;
+      return left.span.begin < right.span.begin;
     }
-    return left.span.end > right.span.end;
+    return left.span.end < right.span.end;
   });
-  auto candidate = current.revision.bytes;
-  std::size_t boundary = candidate.size();
-  for (const auto& replacement : replacements) {
-    if (replacement.span.end > boundary || replacement.span.begin > replacement.span.end) {
+  const auto& bytes = current.revision.bytes;
+  std::string candidate;
+  candidate.reserve(bytes.size());
+  std::size_t cursor = 0;
+  for (const auto& [span, text] : replacements) {
+    if (span.begin < cursor || span.end > bytes.size() || span.begin > span.end) {
       return Result<DocumentSnapshot>::failure({error("overlapping patches", current.path)});
     }
-    candidate.replace(replacement.span.begin, replacement.span.end - replacement.span.begin, replacement.text);
-    boundary = replacement.span.begin;
+    candidate.append(bytes, cursor, span.begin - cursor);
+    candidate += text;
+    cursor = span.end;
   }
+  candidate.append(bytes, cursor);
   auto parsed = parseDocument(candidate, current.path);
   if (!parsed) {
     return parsed;
   }
   for (const auto& edit : batch) {
-    if (!equivalent(parsed.value->value(edit.key), edit.pending)) {
+    if (!equivalent(findValue(*parsed.value, edit.key), pointer(edit.pending))) {
       return Result<DocumentSnapshot>::failure({error("candidate does not match requested value", current.path)});
     }
   }
@@ -489,6 +486,7 @@ SaveResult patchDocument(const DocumentSnapshot& current, const EditBatch& edits
     return result;
   }
   std::vector<Replacement> replacements;
+  replacements.reserve(edits.size());
   std::map<KeyPath, std::string> insertions;
   if (!planEdits(current, *batch.value, replacements, insertions, result, comments)) {
     result.status = SaveStatus::UnsupportedPatch;
@@ -973,8 +971,10 @@ std::optional<DocumentSnapshot> applyTables(const DocumentSnapshot& target, cons
 }  // namespace
 TableFields namedFields(const DocumentSnapshot& document, const KeyPath& key) {
   TableFields fields;
-  for (const auto& [path, entry] : document.overrides) {
-    if (path.size() > key.size() && std::equal(key.begin(), key.end(), path.begin())) {
+  for (auto it = document.overrides.lower_bound(key); it != document.overrides.end(); ++it) {
+    const auto& [path, entry] = *it;
+    if (path.size() < key.size() || !std::equal(key.begin(), key.end(), path.begin())) break;
+    if (path.size() > key.size()) {
       fields.emplace(path, entry.value);
     }
   }
@@ -1008,7 +1008,7 @@ SaveResult patchNamedTables(const DocumentSnapshot& current, const NamedTableEdi
       const SourceIndex index(bytes);
       const auto begin = index.offset(node->source().begin);
       const auto end = index.offset(node->source().end);
-      if (headerMatches(std::string_view(bytes).substr(begin, end - begin), table.key)) {
+      if (headerPath(std::string_view(bytes).substr(begin, end - begin)) == table.key) {
         bytes.erase(begin, end - begin);
         auto parsed = parseDocument(bytes, current.path);
         if (parsed && !lookup(toml::parse(bytes), table.key)) {
@@ -1051,9 +1051,9 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
   if (!original) {
     return unsupported();
   }
-  const auto disk = current.value(key);
-  const auto baseline = edit.baseline.value(key);
-  const auto reviewed = edit.reviewed ? edit.reviewed->value(key) : baseline;
+  const auto* disk = findValue(current, key);
+  const auto* baseline = findValue(edit.baseline, key);
+  const auto& reviewed = edit.reviewed ? *edit.reviewed : edit.baseline;
   // Reuse the latest formatting on a semantic match. After conflict review
   // the pending rows still refer to the original document, never disk indices.
   const auto& source = equivalent(disk, baseline) ? current : edit.baseline;
@@ -1067,10 +1067,11 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
   if (!pending) {
     return unsupported();
   }
-  auto desired = pending->value(key);
-  if (!equivalent(disk, desired) && !equivalent(disk, reviewed)) {
+  const auto* desired = findValue(*pending, key);
+  if (!equivalent(disk, desired) && !equivalent(disk, findValue(reviewed, key))) {
     result.status = SaveStatus::Conflict;
-    result.conflicts.push_back({.key = key, .baseline = reviewed, .disk = disk, .pending = desired});
+    result.conflicts.push_back(
+        {.key = key, .baseline = reviewed.value(key), .disk = current.value(key), .pending = pending->value(key)});
     return result;
   }
   auto patched = patchDocument(current, scalars);

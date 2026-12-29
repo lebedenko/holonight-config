@@ -686,3 +686,12 @@ TEST_CASE(bom_preservation_in_source_spans_and_insertions) {
   result = patchTables(rows, {{"rows"}, rows, {{0, {{{"x"}, Value{1}}}}}, {}});
   EXPECT_EQ(result.snapshot->revision.bytes, bom + "[[rows]]\r\nx=1\r\n");
 }
+
+TEST_CASE(batch_insertion_skips_multiline_headers_and_groups_eof_edits) {
+  auto doc = snapshot("note='''\n[a]\n'''\n['a.b']\nx=2\n[a]\n");
+  auto result =
+      patchDocument(doc, {{{"a", "x"}, {}, Value{1}}, {{"a.b", "y"}, {}, Value{3}}, {{"z", "a"}, {}, Value{4}}});
+  EXPECT_EQ(result.status, SaveStatus::Success);
+  EXPECT_EQ(result.snapshot->revision.bytes,
+            "note='''\n[a]\n'''\n['a.b']\n'y' = 3\nx=2\n[a]\n'x' = 1\n['z']\n'a' = 4\n");
+}
