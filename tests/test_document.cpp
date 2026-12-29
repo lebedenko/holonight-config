@@ -632,3 +632,36 @@ TEST_CASE(appearance_decoder_reports_invalid_snapshot_and_rejects_coercions) {
   }
   EXPECT_TRUE(decodeAppearanceDocument(snapshot("version=2\nshape.scale=1\nshape.base_radius=3")));
 }
+
+TEST_CASE(whole_inline_table_replacement_validates_structure) {
+  const auto doc = snapshot("v={ x=1 } # keep\n");
+  auto replace = [&](const char* literal) { return patchDocument(doc, {set(doc, {"v"}, AggregateValue{literal})}); };
+  EXPECT_EQ(replace("{x=1}").snapshot->revision, doc.revision);
+  for (const auto* literal : {"{}", "{x=3}", "{nested={y=2}}", "[{x=1},{y=2}]"}) {
+    auto result = replace(literal);
+    EXPECT_EQ(result.status, SaveStatus::Success);
+    EXPECT_TRUE(result.snapshot->revision.bytes.ends_with(" # keep\n"));
+    EXPECT_EQ(result.snapshot->value({"v"}), snapshot(std::string{"v="} + literal).value({"v"}));
+  }
+  for (const auto* literal : {"{}\nx=1", "{x=1}\n[injected]", "[]\n[[value]]"}) {
+    EXPECT_EQ(replace(literal).status, SaveStatus::UnsupportedPatch);
+  }
+}
+
+TEST_CASE(nan_comparisons_and_final_table_warnings) {
+  const auto doc = snapshot("x=nan\n[n]\ny=nan\n[[rows]]\nz=nan\n");
+  EXPECT_EQ(patchDocument(doc, {set(doc, {"x"}, Value{2})}).status, SaveStatus::Success);
+  EXPECT_EQ(patchDocument(doc, {set(doc, {"x"}, *doc.value({"x"}))}).status, SaveStatus::Success);
+  EXPECT_EQ(patchNamedTables(doc, {{{"n"}, namedFields(doc, {"n"}), true}}, {}).status, SaveStatus::Success);
+  DocumentSchema schema;
+  schema.validate_domain = [](const DocumentSnapshot& candidate) {
+    Diagnostic note;
+    note.severity = Severity::Warning;
+    note.message = candidate.revision.bytes.find("new") != std::string::npos ? "after" : "before";
+    return std::vector{note};
+  };
+  TableEdit edit{{"rows"}, doc, {{0, {{{"new"}, Value{1}}}}}, {}};
+  const auto result = patchTables(doc, edit, {}, schema);
+  EXPECT_EQ(result.status, SaveStatus::Success);
+  EXPECT_EQ(result.diagnostics.front().message, "after");
+}

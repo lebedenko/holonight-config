@@ -131,6 +131,21 @@ void collect(const toml::table& table, const KeyPath& prefix, DocumentSnapshot& 
   }
 }
 
+bool equivalent(const Value& left, const Value& right) {
+  const auto* a = std::get_if<double>(&left);
+  const auto* b = std::get_if<double>(&right);
+  return left == right || (a != nullptr && b != nullptr && std::isnan(*a) && std::isnan(*b));
+}
+
+bool equivalent(const std::optional<Value>& left, const std::optional<Value>& right) {
+  return left && right ? equivalent(*left, *right) : !left && !right;
+}
+
+bool sameFields(const TableFields& left, const TableFields& right) {
+  return std::ranges::equal(
+      left, right, [](const auto& a, const auto& b) { return a.first == b.first && equivalent(a.second, b.second); });
+}
+
 bool hasErrors(const std::vector<Diagnostic>& diagnostics) {
   return std::ranges::any_of(diagnostics, [](const Diagnostic& item) { return item.severity == Severity::Error; });
 }
@@ -283,11 +298,20 @@ Result<EditBatch> normalizeEdits(const EditBatch& edits, const std::filesystem::
     if (!edit.pending) {
       continue;
     }
-    const auto literal = parseDocument("value = " + encode(*edit.pending));
-    if (!literal || literal.value->overrides.size() != 1 || !literal.value->value({"value"})) {
-      return Result<EditBatch>::failure({error("invalid value literal", path)});
+    const auto literal = "value = " + encode(*edit.pending);
+    if (literal.size() <= kMaximumDocumentBytes) {
+      try {
+        const auto root = toml::parse(literal);
+        const auto* node = root.get("value");
+        if (root.size() == 1 && node != nullptr) {
+          edit.pending = valueOf(*node);
+          continue;
+        }
+      } catch (const toml::parse_error&) {
+        // Reject malformed literals just like extra assignments or headers.
+      }
     }
-    edit.pending = literal.value->value({"value"});
+    return Result<EditBatch>::failure({error("invalid value literal", path)});
   }
   return Result<EditBatch>::success(std::move(batch));
 }
@@ -295,10 +319,10 @@ Result<EditBatch> normalizeEdits(const EditBatch& edits, const std::filesystem::
 bool planEdit(const DocumentSnapshot& current, const Edit& edit, std::vector<Replacement>& replacements,
               std::map<KeyPath, std::string>& insertions, SaveResult& result, ArrayComments comments) {
   const auto disk = current.value(edit.key);
-  if (disk == edit.pending) {
+  if (equivalent(disk, edit.pending)) {
     return true;
   }
-  if (disk != edit.baseline) {
+  if (!equivalent(disk, edit.baseline)) {
     result.conflicts.push_back({.key = edit.key, .baseline = edit.baseline, .disk = disk, .pending = edit.pending});
     return true;
   }
@@ -449,7 +473,7 @@ Result<DocumentSnapshot> applyReplacements(const DocumentSnapshot& current, std:
     return parsed;
   }
   for (const auto& edit : batch) {
-    if (parsed.value->value(edit.key) != edit.pending) {
+    if (!equivalent(parsed.value->value(edit.key), edit.pending)) {
       return Result<DocumentSnapshot>::failure({error("candidate does not match requested value", current.path)});
     }
   }
@@ -918,7 +942,7 @@ std::optional<DocumentSnapshot> applyTables(const DocumentSnapshot& target, cons
     return {};
   }
   auto actual = tableEntries(*parsed.value, key);
-  if (!actual || *actual.value != expected) {
+  if (!actual || !std::ranges::equal(*actual.value, expected, sameFields)) {
     return {};
   }
   auto after = toml::parse(*bytes);
@@ -968,7 +992,7 @@ SaveResult patchNamedTables(const DocumentSnapshot& current, const NamedTableEdi
   EditBatch batch = edits;
   SaveResult result;
   for (const auto& table : tables) {
-    if (namedFields(current, table.key) != table.baseline) {
+    if (!sameFields(namedFields(current, table.key), table.baseline)) {
       result.status = SaveStatus::Conflict;
       result.conflicts.push_back({.key = table.key, .baseline = {}, .disk = {}, .pending = {}});
     } else if (table.remove) {
@@ -1037,7 +1061,7 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
   const auto reviewed = edit.reviewed ? edit.reviewed->value(key) : baseline;
   // Reuse the latest formatting on a semantic match. After conflict review
   // the pending rows still refer to the original document, never disk indices.
-  const auto& source = disk == baseline ? current : edit.baseline;
+  const auto& source = equivalent(disk, baseline) ? current : edit.baseline;
   Entries expected;
   auto text = render(source, edit, *original.value, expected);
   if (!text) {
@@ -1049,7 +1073,7 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
     return unsupported();
   }
   auto desired = pending->value(key);
-  if (disk != desired && disk != reviewed) {
+  if (!equivalent(disk, desired) && !equivalent(disk, reviewed)) {
     result.status = SaveStatus::Conflict;
     result.conflicts.push_back({.key = key, .baseline = reviewed, .disk = disk, .pending = desired});
     return result;
@@ -1058,7 +1082,7 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
   if (!patched.snapshot) {
     return patched;
   }
-  if (disk != desired) {
+  if (!equivalent(disk, desired)) {
     if (patched.snapshot->revision != source.revision) {
       pending = apply(*patched.snapshot);
     }
@@ -1072,6 +1096,7 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
     result.status = SaveStatus::Invalid;
     return result;
   }
+  patched.diagnostics = std::move(result.diagnostics);
   return patched;
 }
 }  // namespace HoloNight::Config
