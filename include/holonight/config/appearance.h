@@ -1,6 +1,7 @@
 #pragma once
 
 #include "holonight/config/diagnostic.h"
+#include "holonight/config/limits.h"
 
 #include <cstdint>
 #include <optional>
@@ -11,7 +12,6 @@
 namespace HoloNight::Config {
 
 inline constexpr std::int64_t kDocumentVersion = 1;
-inline constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U;
 
 // Preserve the existing public ABI; narrowing this enum changes shared-library layouts.
 // NOLINTNEXTLINE(performance-enum-size)

@@ -24,6 +24,9 @@ add_library(holonight_config SHARED
     src/appearance_document.cpp
     src/codec.cpp
     src/document.cpp
+    src/document_parse.cpp
+    src/document_patch.cpp
+    src/document_tables.cpp
     src/document_store.cpp
     src/path.cpp
     src/store.cpp
@@ -100,7 +103,7 @@ endif()
 find_program(CLANG_FORMAT clang-format)
 if(CLANG_FORMAT)
     file(GLOB_RECURSE HOLONIGHT_CONFIG_FORMAT_FILES CONFIGURE_DEPENDS
-        include/*.h src/*.cpp tests/*.cpp tests/*.h)
+        include/*.h src/*.cpp src/*.h benchmarks/*.cpp tests/*.cpp tests/*.h)
     add_custom_target(format
         COMMAND ${CLANG_FORMAT} -i ${HOLONIGHT_CONFIG_FORMAT_FILES}
         VERBATIM
