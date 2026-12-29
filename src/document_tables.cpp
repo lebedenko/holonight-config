@@ -116,6 +116,7 @@ std::optional<Layout> layout(const SourceIndex& index, const DocumentSnapshot& d
   }
   result.span = doc.overrides.at(key).source;
   result.literal = bytes.at(result.span.begin) == '[' && bytes.compare(result.span.begin, 2, "[[") != 0;
+  result.rows.reserve(node->as_array()->size());
   for (const auto& item : *node->as_array()) {
     if (!item.is_table() || item.as_table()->is_inline() != result.literal) {
       return {};
@@ -265,6 +266,7 @@ struct InlineTrivia {
 std::string inlineRows(const std::string& bytes, const Layout& source, const std::vector<std::string>& rows,
                        const TableEdit& edit) {
   std::vector<InlineTrivia> trivia;
+  trivia.reserve(source.rows.size());
   auto cursor = source.span.begin + 1;
   bool trailing = false;
   for (const auto span : source.rows) {
@@ -323,11 +325,16 @@ std::string joinRows(const std::string& bytes, const Layout& source, const std::
   }
   return inlineRows(bytes, source, rows, edit);
 }
-std::optional<std::string> render(const DocumentSnapshot& doc, const TableEdit& edit, const Entries& original,
+struct TableSource {
+  const DocumentSnapshot& document;
+  toml::table root = toml::parse(document.revision.bytes);
+  SourceIndex index{document.revision.bytes};
+};
+
+std::optional<std::string> render(const TableSource& input, const TableEdit& edit, const Entries& original,
                                   Entries& expected) {
+  const auto& [doc, root, index] = input;
   const auto& bytes = doc.revision.bytes;
-  const auto root = toml::parse(bytes);
-  const SourceIndex index(bytes);
   const auto source = layout(index, doc, edit.key, root);
   if (!source) {
     return {};
@@ -335,6 +342,8 @@ std::optional<std::string> render(const DocumentSnapshot& doc, const TableEdit& 
   const std::string newline = bytes.find("\r\n") == std::string::npos ? "\n" : "\r\n";
   std::vector<bool> used(original.size());
   std::vector<std::string> rows;
+  rows.reserve(edit.rows.size());
+  expected.reserve(edit.rows.size());
   for (const auto& row : edit.rows) {
     TableFields fields;
     if (row.source) {
@@ -360,25 +369,29 @@ std::optional<std::string> render(const DocumentSnapshot& doc, const TableEdit& 
   }
   return joinRows(bytes, *source, rows, newline, edit);
 }
+Result<Entries> entriesOf(const toml::table& root, const DocumentSnapshot& document, const KeyPath& key) {
+  const auto* node = lookup(root, key);
+  Entries entries;
+  if ((node == nullptr) && !key.empty()) {
+    return Result<Entries>::success({});
+  }
+  if ((node != nullptr) && node->is_array()) {
+    entries.reserve(node->as_array()->size());
+    for (const auto& row : *node->as_array()) {
+      if (!row.is_table()) {
+        return Result<Entries>::failure({error("expected table entry", document.path)});
+      }
+      fieldsOf(*row.as_table(), {}, entries.emplace_back());
+    }
+    return Result<Entries>::success(std::move(entries));
+  }
+  return Result<Entries>::failure({error("expected array of tables", document.path)});
+}
 }  // namespace
 
 Result<Entries> tableEntries(const DocumentSnapshot& document, const KeyPath& key) {
   try {
-    auto root = toml::parse(document.revision.bytes);
-    const auto* node = lookup(root, key);
-    Entries entries;
-    if ((node == nullptr) && !key.empty()) {
-      return Result<Entries>::success({});
-    }
-    if ((node != nullptr) && node->is_array()) {
-      for (const auto& row : *node->as_array()) {
-        if (!row.is_table()) {
-          return Result<Entries>::failure({error("expected table entry", document.path)});
-        }
-        fieldsOf(*row.as_table(), {}, entries.emplace_back());
-      }
-      return Result<Entries>::success(std::move(entries));
-    }
+    return entriesOf(toml::parse(document.revision.bytes), document, key);
   } catch (const toml::parse_error&) {
   }
   return Result<Entries>::failure({error("expected array of tables", document.path)});
@@ -421,10 +434,9 @@ std::optional<std::string> replaceTables(const DocumentSnapshot& target, const K
   bytes.replace(dest.span.begin, dest.span.end - dest.span.begin, replacement);
   return bytes;
 }
-std::optional<DocumentSnapshot> applyTables(const DocumentSnapshot& target, const KeyPath& key, const std::string& text,
+std::optional<DocumentSnapshot> applyTables(TableSource& input, const KeyPath& key, const std::string& text,
                                             const Entries& expected) {
-  auto root = toml::parse(target.revision.bytes);
-  const SourceIndex index(target.revision.bytes);
+  auto& [target, root, index] = input;
   auto dest = layout(index, target, key, root);
   if (!dest) {
     return {};
@@ -433,15 +445,15 @@ std::optional<DocumentSnapshot> applyTables(const DocumentSnapshot& target, cons
   if (!bytes) {
     return {};
   }
-  auto parsed = parseDocument(*bytes, target.path);
+  toml::table after;
+  auto parsed = detail::parseSnapshot(*bytes, target.path, after);
   if (!parsed) {
     return {};
   }
-  auto actual = tableEntries(*parsed.value, key);
+  auto actual = entriesOf(after, *parsed.value, key);
   if (!actual || !std::ranges::equal(*actual.value, expected, sameFields)) {
     return {};
   }
-  auto after = toml::parse(*bytes);
   auto erase = [&](toml::table& tree) {
     auto* parent = &tree;
     for (auto i = key.begin(); i != key.end() - 1; ++i) {
@@ -502,11 +514,12 @@ SaveResult patchNamedTables(const DocumentSnapshot& current, const NamedTableEdi
   if (!result.conflicts.empty()) return result;
   result = patchDocument(current, batch, {}, ArrayComments::Keep);
   if (!result.snapshot) return result;
+  std::optional<toml::table> removal_root;
   for (const auto& table : tables) {
     if (!table.remove) continue;
     auto bytes = result.snapshot->revision.bytes;
-    const auto root = toml::parse(bytes);
-    const auto* node = lookup(root, table.key);
+    if (!removal_root) removal_root = toml::parse(bytes);
+    const auto* node = lookup(*removal_root, table.key);
     if (!node) continue;  // Dotted assignments without an explicit header.
     if (!table.key.empty() && node->is_table() && node->as_table()->empty() && !node->as_table()->is_inline()) {
       const SourceIndex index(bytes);
@@ -514,8 +527,8 @@ SaveResult patchNamedTables(const DocumentSnapshot& current, const NamedTableEdi
       const auto end = index.offset(node->source().end);
       if (headerPath(std::string_view(bytes).substr(begin, end - begin)) == table.key) {
         bytes.erase(begin, end - begin);
-        auto parsed = parseDocument(bytes, current.path);
-        if (parsed && !lookup(toml::parse(bytes), table.key)) {
+        auto parsed = detail::parseSnapshot(bytes, current.path, *removal_root);
+        if (parsed && !lookup(*removal_root, table.key)) {
           result.snapshot = std::move(parsed.value);
           continue;
         }
@@ -535,7 +548,7 @@ SaveResult patchNamedTables(const DocumentSnapshot& current, const NamedTableEdi
 }
 
 SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, const EditBatch& scalars,
-                       const DocumentSchema& schema) {
+                       const DocumentSchema& schema) try {
   SaveResult result;
   const auto unsupported = [&] {
     result.status = SaveStatus::UnsupportedPatch;
@@ -551,23 +564,21 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
   if (key.empty() || std::ranges::any_of(scalars, [&](const Edit& item) { return item.key == key; })) {
     return unsupported();
   }
-  auto original = tableEntries(edit.baseline, key);
-  if (!original) {
-    return unsupported();
-  }
   const auto* disk = findValue(current, key);
   const auto* baseline = findValue(edit.baseline, key);
   const auto& reviewed = edit.reviewed ? *edit.reviewed : edit.baseline;
   // Reuse the latest formatting on a semantic match. After conflict review
   // the pending rows still refer to the original document, never disk indices.
   const auto& source = equivalent(disk, baseline) ? current : edit.baseline;
+  TableSource input{source};
+  auto original = entriesOf(input.root, source, key);
+  if (!original) return unsupported();
   Entries expected;
-  auto text = render(source, edit, *original.value, expected);
+  auto text = render(input, edit, *original.value, expected);
   if (!text) {
     return unsupported();
   }
-  const auto apply = [&](const DocumentSnapshot& target) { return applyTables(target, key, *text, expected); };
-  auto pending = apply(source);
+  auto pending = applyTables(input, key, *text, expected);
   if (!pending) {
     return unsupported();
   }
@@ -584,7 +595,8 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
   }
   if (!equivalent(disk, desired)) {
     if (patched.snapshot->revision != source.revision) {
-      pending = apply(*patched.snapshot);
+      TableSource updated{*patched.snapshot};
+      pending = applyTables(updated, key, *text, expected);
     }
     if (!pending) {
       return unsupported();
@@ -598,5 +610,10 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
   }
   patched.diagnostics = std::move(result.diagnostics);
   return patched;
+} catch (const toml::parse_error&) {
+  SaveResult failed;
+  failed.status = SaveStatus::UnsupportedPatch;
+  failed.diagnostics = {error("invalid table snapshot", current.path)};
+  return failed;
 }
 }  // namespace HoloNight::Config
