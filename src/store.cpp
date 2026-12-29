@@ -1,5 +1,6 @@
 #include "holonight/config/store.h"
 
+#include "detail/file_descriptor.h"
 #include "holonight/config/appearance_document.h"
 #include "holonight/config/codec.h"
 
@@ -30,73 +31,6 @@ Diagnostic fileDiagnostic(ErrorCode code, std::string message, const std::filesy
 std::string systemMessage(std::string_view operation, int error_number) {
   return std::string{operation} + ": " + std::error_code{error_number, std::generic_category()}.message();
 }
-
-class TemporaryFile {
- public:
-  TemporaryFile() = default;
-  ~TemporaryFile() {
-    if (descriptor_ >= 0) {
-      ::close(descriptor_);
-    }
-    if (!path_.empty()) {
-      std::error_code ignored;
-      std::filesystem::remove(path_, ignored);
-    }
-  }
-  TemporaryFile(const TemporaryFile&) = delete;
-  TemporaryFile& operator=(const TemporaryFile&) = delete;
-  TemporaryFile(TemporaryFile&&) = delete;
-  TemporaryFile& operator=(TemporaryFile&&) = delete;
-
-  [[nodiscard]] bool create(const std::filesystem::path& destination, int* error_number) {
-    const std::filesystem::path directory = destination.parent_path().empty() ? "." : destination.parent_path();
-    std::string pattern = (directory / ("." + destination.filename().string() + ".tmp-XXXXXX")).string();
-    descriptor_ = ::mkstemp(pattern.data());
-    if (descriptor_ < 0) {
-      *error_number = errno;
-      return false;
-    }
-    path_ = pattern;
-    return true;
-  }
-
-  [[nodiscard]] bool writeAll(std::string_view contents, int* error_number) const {
-    std::size_t offset = 0;
-    while (offset < contents.size()) {
-      const ssize_t written = ::write(descriptor_, contents.substr(offset).data(), contents.size() - offset);
-      if (written < 0) {
-        if (errno == EINTR) {
-          continue;
-        }
-        *error_number = errno;
-        return false;
-      }
-      offset += static_cast<std::size_t>(written);
-    }
-    return true;
-  }
-
-  [[nodiscard]] bool flushAndClose(int* error_number) {
-    if (::fsync(descriptor_) != 0) {
-      *error_number = errno;
-      return false;
-    }
-    if (::close(descriptor_) != 0) {
-      *error_number = errno;
-      descriptor_ = -1;
-      return false;
-    }
-    descriptor_ = -1;
-    return true;
-  }
-
-  [[nodiscard]] const std::filesystem::path& path() const { return path_; }
-  void release() { path_.clear(); }
-
- private:
-  std::filesystem::path path_;
-  int descriptor_{-1};
-};
 
 }  // namespace
 
@@ -199,33 +133,17 @@ Result<std::filesystem::path> writeAtomically(const Appearance& appearance, cons
     });
   }
 
-  int error_number = 0;
-  TemporaryFile temporary;
-  if (!temporary.create(path, &error_number)) {
+  const auto failed = [&](std::string_view operation) {
+    const int error_number = errno;
     return Result<std::filesystem::path>::failure({
-        fileDiagnostic(ErrorCode::AtomicWriteError, systemMessage("failed to create temporary file", error_number),
-                       path),
+        fileDiagnostic(ErrorCode::AtomicWriteError, systemMessage(operation, error_number), path),
     });
-  }
-  if (!temporary.writeAll(*encoded.value, &error_number)) {
-    return Result<std::filesystem::path>::failure({
-        fileDiagnostic(ErrorCode::AtomicWriteError, systemMessage("failed to write temporary file", error_number),
-                       path),
-    });
-  }
-  if (!temporary.flushAndClose(&error_number)) {
-    return Result<std::filesystem::path>::failure({
-        fileDiagnostic(ErrorCode::AtomicWriteError, systemMessage("failed to flush temporary file", error_number),
-                       path),
-    });
-  }
-  if (::rename(temporary.path().c_str(), path.c_str()) != 0) {
-    error_number = errno;
-    return Result<std::filesystem::path>::failure({
-        fileDiagnostic(ErrorCode::AtomicWriteError, systemMessage("failed to replace appearance file", error_number),
-                       path),
-    });
-  }
+  };
+  detail::TemporaryFile temporary(path);
+  if (temporary.get() < 0) return failed("failed to create temporary file");
+  if (!temporary.writeAll(*encoded.value)) return failed("failed to write temporary file");
+  if (!temporary.flushAndClose()) return failed("failed to flush temporary file");
+  if (::rename(temporary.path().c_str(), path.c_str()) != 0) return failed("failed to replace appearance file");
   temporary.release();
   return Result<std::filesystem::path>::success(path);
 }

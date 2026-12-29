@@ -1,4 +1,5 @@
 #include "detail/document_internal.h"
+#include "detail/file_descriptor.h"
 #include "holonight/config/document.h"
 
 #include <algorithm>
@@ -89,38 +90,7 @@ std::filesystem::path resolveTarget(const std::filesystem::path& path, std::erro
   return resolved;
 }
 
-class Descriptor {
- public:
-  explicit Descriptor(int value) : value_(value) {}
-  ~Descriptor() {
-    if (value_ >= 0) {
-      ::close(value_);
-    }
-  }
-  Descriptor(const Descriptor&) = delete;
-  Descriptor& operator=(const Descriptor&) = delete;
-  Descriptor(Descriptor&&) = delete;
-  Descriptor& operator=(Descriptor&&) = delete;
-  [[nodiscard]] int get() const { return value_; }
-
- private:
-  int value_;
-};
-class Temporary {
- public:
-  Temporary() = default;
-  Temporary(const Temporary&) = delete;
-  Temporary& operator=(const Temporary&) = delete;
-  Temporary(Temporary&&) = delete;
-  Temporary& operator=(Temporary&&) = delete;
-  std::filesystem::path path;
-  ~Temporary() {
-    if (!path.empty()) {
-      std::error_code ignored;
-      std::filesystem::remove(path, ignored);
-    }
-  }
-};
+using detail::Descriptor;
 SaveResult failure(SaveStatus status, std::string message, const std::filesystem::path& path) {
   SaveResult result;
   result.status = status;
@@ -147,32 +117,13 @@ SaveResult replaceDocument(const std::filesystem::path& path, const std::filesys
     }
     mode = metadata.st_mode & 07777;
   }
-  Temporary temporary;
   std::error_code error;
-  std::string pattern = (target.parent_path() / ("." + target.filename().string() + ".tmp-XXXXXX")).string();
-  Descriptor output(::mkstemp(pattern.data()));
-  if (output.get() < 0) {
-    return storageError("create configuration temporary file", path);
-  }
-  temporary.path = pattern;
-  const auto& bytes = patched.snapshot->revision.bytes;
-  std::size_t offset = 0;
-  while (offset < bytes.size()) {
-    const auto written = ::write(output.get(), std::string_view{bytes}.substr(offset).data(), bytes.size() - offset);
-    if (written < 0 && errno == EINTR) {
-      continue;
-    }
-    if (written <= 0) {
-      return storageError("write configuration temporary file", path);
-    }
-    offset += static_cast<std::size_t>(written);
-  }
-  if (::fchmod(output.get(), mode) != 0) {
-    return storageError("preserve configuration permissions", path);
-  }
-  if (::fsync(output.get()) != 0) {
-    return storageError("sync configuration temporary file", path);
-  }
+  detail::TemporaryFile temporary(target);
+  if (temporary.get() < 0) return storageError("create configuration temporary file", path);
+  if (!temporary.writeAll(patched.snapshot->revision.bytes))
+    return storageError("write configuration temporary file", path);
+  if (::fchmod(temporary.get(), mode) != 0) return storageError("preserve configuration permissions", path);
+  if (!temporary.flushAndClose()) return storageError("sync or close configuration temporary file", path);
   // POSIX open() is variadic even without O_CREAT.
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
   Descriptor directory(::open(target.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
@@ -190,15 +141,16 @@ SaveResult replaceDocument(const std::filesystem::path& path, const std::filesys
        latest_metadata.st_ino != metadata.st_ino || latest_metadata.st_dev != metadata.st_dev)) {
     return failure(SaveStatus::RevisionChanged, "configuration metadata changed before replacement", path);
   }
-  if (::rename(temporary.path.c_str(), target.c_str()) != 0) {
+  if (::rename(temporary.path().c_str(), target.c_str()) != 0) {
     return storageError("replace configuration", path);
   }
-  temporary.path.clear();
+  temporary.release();
   patched.snapshot->path = path;
   if (::fsync(directory.get()) != 0) {
     auto result = storageError("sync configuration directory after replacement", path);
     result.status = SaveStatus::DurabilityFailure;
     result.snapshot = std::move(patched.snapshot);
+    result.diagnostics.insert(result.diagnostics.end(), patched.diagnostics.begin(), patched.diagnostics.end());
     return result;
   }
   return patched;

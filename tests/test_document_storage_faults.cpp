@@ -1,20 +1,32 @@
 #include "holonight/config/document.h"
+#include "holonight/config/store.h"
 #include "holonight/config/test_support.h"
 #include "test.h"
 
 #include <cerrno>
+#include <fcntl.h>
 #include <fstream>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 namespace {
-enum class Fault : std::uint8_t { None, Write, Interrupt, FileSync, Rename, DirectorySync };
+enum class Fault : std::uint8_t { None, Write, Zero, Partial, Close, Interrupt, FileSync, Rename, DirectorySync };
 Fault fault = Fault::None;
+int temporary_fd = -1;
+int close_count = 0;
+bool close_on_exec = false;
 }  // namespace
 // Executable-owned syscall interposition injects storage failures without adding
 // test hooks or environment-driven failure behavior to the production library.
 extern "C" ssize_t write(int __fd, const void* __buf, size_t __n) {
+  if (fault == Fault::Close) {
+    temporary_fd = __fd;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+    close_on_exec = (::fcntl(__fd, F_GETFD) & FD_CLOEXEC) != 0;
+  }
+  if (fault == Fault::Zero) return 0;
+  if (fault == Fault::Partial && __n > 1) __n /= 2;
   if (fault == Fault::Write) {
     errno = ENOSPC;
     return -1;
@@ -27,6 +39,16 @@ extern "C" ssize_t write(int __fd, const void* __buf, size_t __n) {
   // Linux syscall is variadic; fixed arguments below match the kernel ABI.
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
   return ::syscall(SYS_write, __fd, __buf, __n);
+}
+extern "C" int close(int __fd) {
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+  const auto result = ::syscall(SYS_close, __fd);
+  if (fault == Fault::Close && __fd == temporary_fd) {
+    ++close_count;
+    errno = EIO;
+    return -1;
+  }
+  return static_cast<int>(result);
 }
 extern "C" int fsync(int __fd) {
   struct stat metadata{};
@@ -52,20 +74,33 @@ extern "C" int rename(const char* __old, const char* __new) {
 
 TEST_CASE(document_storage_failures_distinguish_before_and_after_replacement) {
   using namespace HoloNight::Config;
-  for (const auto injected : {Fault::Write, Fault::FileSync, Fault::Rename, Fault::DirectorySync, Fault::Interrupt}) {
+  for (const auto injected : {Fault::Write, Fault::Zero, Fault::Partial, Fault::Close, Fault::FileSync, Fault::Rename,
+                              Fault::DirectorySync, Fault::Interrupt}) {
     TestSupport::TemporaryDirectory directory;
     const auto path = directory.child("config.toml");
     {
       std::ofstream file(path);
       file << "x=1\n";
     }
+    EXPECT_EQ(::chmod(path.c_str(), 0640), 0);
+    close_count = 0;
+    temporary_fd = -1;
     fault = injected;
     const auto saved =
         saveDocument(path, {{.key = {"x"}, .baseline = Value{std::int64_t{1}}, .pending = Value{std::int64_t{2}}}});
     fault = Fault::None;
-    const bool replaced = injected == Fault::DirectorySync || injected == Fault::Interrupt;
+    const bool replaced =
+        injected == Fault::DirectorySync || injected == Fault::Interrupt || injected == Fault::Partial;
+    if (injected == Fault::Close) {
+      EXPECT_EQ(close_count, 1);
+      EXPECT_TRUE(close_on_exec);
+    }
+    struct stat metadata{};
+    EXPECT_EQ(::stat(path.c_str(), &metadata), 0);
+    EXPECT_EQ(metadata.st_mode & 0777, 0640);
+    temporary_fd = -1;
     EXPECT_EQ(saved.status, injected == Fault::DirectorySync ? SaveStatus::DurabilityFailure
-                            : injected == Fault::Interrupt   ? SaveStatus::Success
+                            : replaced                       ? SaveStatus::Success
                                                              : SaveStatus::StorageFailure);
     EXPECT_EQ(readDocument(path).value->revision.bytes, replaced ? "x=2\n" : "x=1\n");
     EXPECT_EQ(saved.snapshot.has_value(), replaced);
@@ -77,7 +112,8 @@ TEST_CASE(document_storage_failures_distinguish_before_and_after_replacement) {
 
 TEST_CASE(staged_storage_failure_captures_previous_only_after_replacement) {
   using namespace HoloNight::Config;
-  for (const auto injected : {Fault::Write, Fault::DirectorySync}) {
+  for (const auto injected :
+       {Fault::Write, Fault::Zero, Fault::Close, Fault::FileSync, Fault::Rename, Fault::DirectorySync}) {
     TestSupport::TemporaryDirectory directory;
     const auto path = directory.child("config.toml");
     {
@@ -121,4 +157,23 @@ TEST_CASE(table_storage_failure_preserves_locked_snapshot_contract) {
   const auto same = saveTables(path, edit);
   fault = Fault::None;
   EXPECT_EQ(same.status, SaveStatus::Success);
+}
+
+TEST_CASE(legacy_writer_handles_short_writes_and_close_failures) {
+  using namespace HoloNight::Config;
+  for (auto injected : {Fault::Zero, Fault::Close, Fault::Interrupt, Fault::Partial, Fault::FileSync, Fault::Rename}) {
+    TestSupport::TemporaryDirectory directory;
+    auto path = directory.child("appearance.toml");
+    EXPECT_TRUE(writeAtomically(defaults(), path));
+    auto changed = defaults();
+    changed.theme.accent = "red";
+    temporary_fd = -1;
+    fault = injected;
+    auto saved = writeAtomically(changed, path);
+    fault = Fault::None;
+    const bool success = injected == Fault::Partial || injected == Fault::Interrupt;
+    EXPECT_EQ(saved.hasValue(), success);
+    EXPECT_EQ(load(path).value->appearance, success ? changed : defaults());
+    for (const auto& entry : std::filesystem::directory_iterator(directory.path())) EXPECT_EQ(entry.path(), path);
+  }
 }
