@@ -115,11 +115,11 @@ Result<Strings> parseShortcutCommand(std::string_view command) {
   finish();
   if (escaped || quote || argv.empty() || argv.front().empty())
     return invalid<Strings>("Expected a program and balanced quotes");
-  return Result<Strings>::success(argv);
+  return Result<Strings>::success(std::move(argv));
 }
 Result<ShortcutProfile> decodeShortcuts(const DocumentSnapshot& doc) {
   ShortcutProfile p;
-  if (!doc.revision.exists) return Result<ShortcutProfile>::success(p);
+  if (!doc.revision.exists) return Result<ShortcutProfile>::success(std::move(p));
   auto error = [] { return invalid<ShortcutProfile>("Invalid shortcut version, action, arguments or combination"); };
   try {
     const auto root = toml::parse(doc.revision.bytes);
@@ -163,7 +163,7 @@ Result<ShortcutProfile> decodeShortcuts(const DocumentSnapshot& doc) {
       if (!normalized || !assigned.contains(*normalized.value) || !p.approved.insert(*normalized.value).second)
         return error();
     }
-    return Result<ShortcutProfile>::success(p);
+    return Result<ShortcutProfile>::success(std::move(p));
   } catch (const toml::parse_error&) {
     return error();
   }

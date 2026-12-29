@@ -90,13 +90,19 @@ void collect(const toml::table& table, const KeyPath& prefix, DocumentSnapshot& 
 
 }  // namespace detail
 Result<DocumentSnapshot> parseDocument(std::string_view bytes, const std::filesystem::path& path) {
+  toml::table root;
+  return detail::parseSnapshot(bytes, path, root);
+}
+
+Result<DocumentSnapshot> detail::parseSnapshot(std::string_view bytes, const std::filesystem::path& path,
+                                               toml::table& table) {
   if (bytes.size() > kMaximumDocumentBytes) {
     auto diagnostic = error("document exceeds 65536 bytes", path);
     diagnostic.code = ErrorCode::TooLarge;
     return Result<DocumentSnapshot>::failure({std::move(diagnostic)});
   }
   try {
-    const auto table = toml::parse(bytes, path.string());
+    table = toml::parse(bytes, path.string());
     DocumentSnapshot result{.path = path, .revision = {.exists = true, .bytes = std::string{bytes}}, .overrides = {}};
     detail::collect(table, {}, result, SourceIndex{bytes});
     return Result<DocumentSnapshot>::success(std::move(result));
@@ -109,6 +115,17 @@ Result<DocumentSnapshot> parseDocument(std::string_view bytes, const std::filesy
 }
 
 Result<DocumentSnapshot> readDocument(const std::filesystem::path& path) {
+  auto revision = detail::readRevision(path);
+  if (!revision) return Result<DocumentSnapshot>::failure(std::move(revision.diagnostics));
+  if (!revision.value->exists) {
+    DocumentSnapshot missing;
+    missing.path = path;
+    return Result<DocumentSnapshot>::success(std::move(missing));
+  }
+  return parseDocument(revision.value->bytes, path);
+}
+
+Result<DocumentRevision> detail::readRevision(const std::filesystem::path& path) {
   std::error_code failure;
   const auto status = std::filesystem::status(path, failure);
   if (status.type() == std::filesystem::file_type::not_found &&
@@ -116,21 +133,19 @@ Result<DocumentSnapshot> readDocument(const std::filesystem::path& path) {
     // Dangling symlinks are storage errors, not missing configuration files.
     std::error_code link_error;
     if (!std::filesystem::is_symlink(std::filesystem::symlink_status(path, link_error))) {
-      DocumentSnapshot missing;
-      missing.path = path;
-      return Result<DocumentSnapshot>::success(std::move(missing));
+      return Result<DocumentRevision>::success({});
     }
   }
   if (failure || !std::filesystem::is_regular_file(status)) {
     auto diagnostic = error("configuration is not a readable regular file", path);
     diagnostic.code = ErrorCode::IoError;
-    return Result<DocumentSnapshot>::failure({std::move(diagnostic)});
+    return Result<DocumentRevision>::failure({std::move(diagnostic)});
   }
   std::ifstream input(path, std::ios::binary);
   if (!input) {
     auto diagnostic = error("cannot open configuration file", path);
     diagnostic.code = ErrorCode::IoError;
-    return Result<DocumentSnapshot>::failure({std::move(diagnostic)});
+    return Result<DocumentRevision>::failure({std::move(diagnostic)});
   }
   std::string bytes;
   std::array<char, 8192> buffer{};
@@ -141,9 +156,14 @@ Result<DocumentSnapshot> readDocument(const std::filesystem::path& path) {
   if (input.bad()) {
     auto diagnostic = error("cannot read configuration file", path);
     diagnostic.code = ErrorCode::IoError;
-    return Result<DocumentSnapshot>::failure({std::move(diagnostic)});
+    return Result<DocumentRevision>::failure({std::move(diagnostic)});
   }
-  return parseDocument(bytes, path);
+  if (bytes.size() > kMaximumDocumentBytes) {
+    auto diagnostic = error("document exceeds 65536 bytes", path);
+    diagnostic.code = ErrorCode::TooLarge;
+    return Result<DocumentRevision>::failure({std::move(diagnostic)});
+  }
+  return Result<DocumentRevision>::success({.exists = true, .bytes = std::move(bytes)});
 }
 
 }  // namespace HoloNight::Config

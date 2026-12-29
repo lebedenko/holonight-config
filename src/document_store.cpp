@@ -1,3 +1,4 @@
+#include "detail/document_internal.h"
 #include "holonight/config/document.h"
 
 #include <algorithm>
@@ -179,8 +180,8 @@ SaveResult replaceDocument(const std::filesystem::path& path, const std::filesys
     return storageError("open configuration directory", path);
   }
   // Check both exact bytes/existence and the symlink target immediately before replacement.
-  const auto latest = readDocument(target);
-  if (!latest || latest.value->revision != current.revision || resolveTarget(path, error) != target || error) {
+  const auto latest = detail::readRevision(target);
+  if (!latest || *latest.value != current.revision || resolveTarget(path, error) != target || error) {
     return failure(SaveStatus::RevisionChanged, "configuration changed before replacement", path);
   }
   struct stat latest_metadata{};
@@ -235,8 +236,8 @@ SaveResult removeDocument(const std::filesystem::path& path, const std::filesyst
     return storageError("open rollback directory", path);
   }
   std::error_code error;
-  const auto latest = readDocument(target);
-  if (!latest || latest.value->revision != current.revision || resolveTarget(path, error) != target || error) {
+  const auto latest = detail::readRevision(target);
+  if (!latest || *latest.value != current.revision || resolveTarget(path, error) != target || error) {
     return failure(SaveStatus::RevisionChanged, "configuration changed before rollback removal", path);
   }
   if (::unlink(target.c_str()) != 0) {
@@ -346,15 +347,16 @@ SaveResult updateDocument(const std::filesystem::path& path, const EditBatch& ed
   if (patched.status != SaveStatus::Success) {
     return patched;
   }
-  if (before != nullptr) {
-    *before = *current.value;
-  }
   if (patched.snapshot->revision.bytes == current.value->revision.bytes) {
-    // An empty batch should neither create a missing file nor replace an unchanged one.
-    patched.snapshot = std::move(current.value);
-    return patched;
+    // A missing document must stay missing on an empty edit.
+    patched.snapshot->revision.exists = current.value->revision.exists;
+  } else {
+    patched = replaceDocument(path, target, *current.value, std::move(patched));
   }
-  return replaceDocument(path, target, *current.value, std::move(patched));
+  if (before != nullptr && (patched.status == SaveStatus::Success || patched.status == SaveStatus::DurabilityFailure)) {
+    *before = std::move(current.value);
+  }
+  return patched;
 }
 }  // namespace
 
@@ -405,9 +407,6 @@ StagedSaveResult stageDocument(const std::filesystem::path& path, const EditBatc
                                const DocumentSchema& schema) {
   StagedSaveResult staged;
   staged.result = updateDocument(path, edits, schema, nullptr, nullptr, &staged.previous);
-  if (staged.result.status != SaveStatus::Success && staged.result.status != SaveStatus::DurabilityFailure) {
-    staged.previous.reset();
-  }
   return staged;
 }
 SaveResult restoreDocument(const std::filesystem::path& path, const DocumentRevision& staged,

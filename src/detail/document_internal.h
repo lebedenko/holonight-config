@@ -10,6 +10,8 @@ struct Replacement {
   std::string text;
 };
 
+Result<DocumentSnapshot> parseSnapshot(std::string_view bytes, const std::filesystem::path& path, toml::table& root);
+Result<DocumentRevision> readRevision(const std::filesystem::path& path);
 Diagnostic error(std::string message, const std::filesystem::path& path = {});
 std::string encode(const Value& value);
 Value valueOf(const toml::node& node);
