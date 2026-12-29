@@ -17,11 +17,15 @@ struct Result {
   [[nodiscard]] explicit operator bool() const noexcept { return hasValue(); }
 
   [[nodiscard]] static Result success(T result, std::vector<Diagnostic> notes = {}) {
-    return Result{.value = std::move(result), .diagnostics = std::move(notes)};
+    Result output{.value = std::move(result), .diagnostics = {}};
+    output.diagnostics = std::move(notes);
+    return output;
   }
 
   [[nodiscard]] static Result failure(std::vector<Diagnostic> errors) {
-    return Result{.value = std::nullopt, .diagnostics = std::move(errors)};
+    Result output;
+    output.diagnostics = std::move(errors);
+    return output;
   }
 };
 

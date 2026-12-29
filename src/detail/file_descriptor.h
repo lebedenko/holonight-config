@@ -37,10 +37,14 @@ class TemporaryFile {
   explicit TemporaryFile(const std::filesystem::path& destination)
       : path_((destination.parent_path() / ("." + destination.filename().string() + ".tmp-XXXXXX")).string()),
         descriptor_(::mkostemp(path_.data(), O_CLOEXEC)) {
-    if (descriptor_.get() < 0) path_.clear();
+    if (descriptor_.get() < 0) {
+      path_.clear();
+    }
   }
   ~TemporaryFile() noexcept {
-    if (!path_.empty()) ::unlink(path_.c_str());
+    if (!path_.empty()) {
+      ::unlink(path_.c_str());
+    }
   }
   TemporaryFile(const TemporaryFile&) = delete;
   TemporaryFile& operator=(const TemporaryFile&) = delete;
@@ -52,9 +56,13 @@ class TemporaryFile {
   [[nodiscard]] bool writeAll(std::string_view remaining) const {
     while (!remaining.empty()) {
       const auto written = ::write(get(), remaining.data(), remaining.size());
-      if (written < 0 && errno == EINTR) continue;
+      if (written < 0 && errno == EINTR) {
+        continue;
+      }
       if (written <= 0) {
-        if (written == 0) errno = EIO;
+        if (written == 0) {
+          errno = EIO;
+        }
         return false;
       }
       remaining.remove_prefix(static_cast<std::size_t>(written));

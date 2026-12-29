@@ -25,8 +25,12 @@ extern "C" ssize_t write(int __fd, const void* __buf, size_t __n) {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
     close_on_exec = (::fcntl(__fd, F_GETFD) & FD_CLOEXEC) != 0;
   }
-  if (fault == Fault::Zero) return 0;
-  if (fault == Fault::Partial && __n > 1) __n /= 2;
+  if (fault == Fault::Zero) {
+    return 0;
+  }
+  if (fault == Fault::Partial && __n > 1) {
+    __n /= 2;
+  }
   if (fault == Fault::Write) {
     errno = ENOSPC;
     return -1;
@@ -74,8 +78,16 @@ extern "C" int rename(const char* __old, const char* __new) {
 
 TEST_CASE(document_storage_failures_distinguish_before_and_after_replacement) {
   using namespace HoloNight::Config;
-  for (const auto injected : {Fault::Write, Fault::Zero, Fault::Partial, Fault::Close, Fault::FileSync, Fault::Rename,
-                              Fault::DirectorySync, Fault::Interrupt}) {
+  for (const auto injected : {
+           Fault::Write,
+           Fault::Zero,
+           Fault::Partial,
+           Fault::Close,
+           Fault::FileSync,
+           Fault::Rename,
+           Fault::DirectorySync,
+           Fault::Interrupt,
+       }) {
     TestSupport::TemporaryDirectory directory;
     const auto path = directory.child("config.toml");
     {
@@ -174,6 +186,8 @@ TEST_CASE(legacy_writer_handles_short_writes_and_close_failures) {
     const bool success = injected == Fault::Partial || injected == Fault::Interrupt;
     EXPECT_EQ(saved.hasValue(), success);
     EXPECT_EQ(load(path).value->appearance, success ? changed : defaults());
-    for (const auto& entry : std::filesystem::directory_iterator(directory.path())) EXPECT_EQ(entry.path(), path);
+    for (const auto& entry : std::filesystem::directory_iterator(directory.path())) {
+      EXPECT_EQ(entry.path(), path);
+    }
   }
 }

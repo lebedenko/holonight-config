@@ -326,14 +326,17 @@ std::string joinRows(const std::string& bytes, const Layout& source, const std::
   return inlineRows(bytes, source, rows, edit);
 }
 struct TableSource {
-  const DocumentSnapshot& document;
-  toml::table root = toml::parse(document.revision.bytes);
-  SourceIndex index{document.revision.bytes};
+  explicit TableSource(const DocumentSnapshot& snapshot)
+      : document(snapshot), root(toml::parse(snapshot.revision.bytes)), index(snapshot.revision.bytes) {}
+  std::reference_wrapper<const DocumentSnapshot> document;
+  toml::table root;
+  SourceIndex index;
 };
 
 std::optional<std::string> render(const TableSource& input, const TableEdit& edit, const Entries& original,
                                   Entries& expected) {
-  const auto& [doc, root, index] = input;
+  const auto& [snapshot, root, index] = input;
+  const auto& doc = snapshot.get();
   const auto& bytes = doc.revision.bytes;
   const auto source = layout(index, doc, edit.key, root);
   if (!source) {
@@ -436,7 +439,8 @@ std::optional<std::string> replaceTables(const DocumentSnapshot& target, const K
 }
 std::optional<DocumentSnapshot> applyTables(TableSource& input, const KeyPath& key, const std::string& text,
                                             const Entries& expected) {
-  auto& [target, root, index] = input;
+  auto& [snapshot, root, index] = input;
+  const auto& target = snapshot.get();
   auto dest = layout(index, target, key, root);
   if (!dest) {
     return {};
@@ -489,13 +493,49 @@ TableFields namedFields(const DocumentSnapshot& document, const KeyPath& key) {
   TableFields fields;
   for (auto it = document.overrides.lower_bound(key); it != document.overrides.end(); ++it) {
     const auto& [path, entry] = *it;
-    if (path.size() < key.size() || !std::equal(key.begin(), key.end(), path.begin())) break;
+    if (path.size() < key.size() || !std::equal(key.begin(), key.end(), path.begin())) {
+      break;
+    }
     if (path.size() > key.size()) {
       fields.emplace(path, entry.value);
     }
   }
   return fields;
 }
+
+namespace {
+bool removeHeaders(DocumentSnapshot& snapshot, const NamedTableEdits& tables) {
+  std::optional<toml::table> removal_root;
+  for (const auto& table : tables) {
+    if (!table.remove) {
+      continue;
+    }
+    auto bytes = snapshot.revision.bytes;
+    if (!removal_root) {
+      removal_root = toml::parse(bytes);
+    }
+    const auto* node = lookup(*removal_root, table.key);
+    if (node == nullptr) {
+      continue;  // Dotted assignments without an explicit header.
+    }
+    if (!table.key.empty() && node->is_table() && node->as_table()->empty() && !node->as_table()->is_inline()) {
+      const SourceIndex index(bytes);
+      const auto begin = index.offset(node->source().begin);
+      const auto end = index.offset(node->source().end);
+      if (headerPath(std::string_view(bytes).substr(begin, end - begin)) == table.key) {
+        bytes.erase(begin, end - begin);
+        auto parsed = detail::parseSnapshot(bytes, snapshot.path, *removal_root);
+        if (parsed && lookup(*removal_root, table.key) == nullptr) {
+          snapshot = std::move(*parsed.value);
+          continue;
+        }
+      }
+    }
+    return false;
+  }
+  return true;
+}
+}  // namespace
 
 SaveResult patchNamedTables(const DocumentSnapshot& current, const NamedTableEdits& tables, const EditBatch& edits,
                             const DocumentSchema& schema) {
@@ -511,29 +551,14 @@ SaveResult patchNamedTables(const DocumentSnapshot& current, const NamedTableEdi
       }
     }
   }
-  if (!result.conflicts.empty()) return result;
+  if (!result.conflicts.empty()) {
+    return result;
+  }
   result = patchDocument(current, batch, {}, ArrayComments::Keep);
-  if (!result.snapshot) return result;
-  std::optional<toml::table> removal_root;
-  for (const auto& table : tables) {
-    if (!table.remove) continue;
-    auto bytes = result.snapshot->revision.bytes;
-    if (!removal_root) removal_root = toml::parse(bytes);
-    const auto* node = lookup(*removal_root, table.key);
-    if (!node) continue;  // Dotted assignments without an explicit header.
-    if (!table.key.empty() && node->is_table() && node->as_table()->empty() && !node->as_table()->is_inline()) {
-      const SourceIndex index(bytes);
-      const auto begin = index.offset(node->source().begin);
-      const auto end = index.offset(node->source().end);
-      if (headerPath(std::string_view(bytes).substr(begin, end - begin)) == table.key) {
-        bytes.erase(begin, end - begin);
-        auto parsed = detail::parseSnapshot(bytes, current.path, *removal_root);
-        if (parsed && !lookup(*removal_root, table.key)) {
-          result.snapshot = std::move(parsed.value);
-          continue;
-        }
-      }
-    }
+  if (!result.snapshot) {
+    return result;
+  }
+  if (!removeHeaders(*result.snapshot, tables)) {
     result.status = SaveStatus::UnsupportedPatch;
     result.snapshot.reset();
     result.diagnostics = {error("cannot safely remove named table", current.path)};
@@ -572,7 +597,9 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
   const auto& source = equivalent(disk, baseline) ? current : edit.baseline;
   TableSource input{source};
   auto original = entriesOf(input.root, source, key);
-  if (!original) return unsupported();
+  if (!original) {
+    return unsupported();
+  }
   Entries expected;
   auto text = render(input, edit, *original.value, expected);
   if (!text) {

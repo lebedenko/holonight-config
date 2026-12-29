@@ -78,10 +78,11 @@ void collect(const toml::table& table, const KeyPath& prefix, DocumentSnapshot& 
         .end = index.offset(source.end),
     };
     snapshot.overrides.emplace(
-        path,
-        DocumentEntry{.value = valueOf(node),
-                      .source = span,
-                      .assignment = table.is_inline() ? std::nullopt : assignment(snapshot.revision.bytes, span)});
+        path, DocumentEntry{
+                  .value = valueOf(node),
+                  .source = span,
+                  .assignment = table.is_inline() ? std::nullopt : assignment(snapshot.revision.bytes, span),
+              });
     if (node.is_table()) {
       collect(*node.as_table(), path, snapshot, index);
     }
@@ -116,7 +117,9 @@ Result<DocumentSnapshot> detail::parseSnapshot(std::string_view bytes, const std
 
 Result<DocumentSnapshot> readDocument(const std::filesystem::path& path) {
   auto revision = detail::readRevision(path);
-  if (!revision) return Result<DocumentSnapshot>::failure(std::move(revision.diagnostics));
+  if (!revision) {
+    return Result<DocumentSnapshot>::failure(std::move(revision.diagnostics));
+  }
   if (!revision.value->exists) {
     DocumentSnapshot missing;
     missing.path = path;

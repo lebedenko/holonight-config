@@ -20,14 +20,14 @@ Diagnostic error(std::string message, const std::filesystem::path& path) {
 }
 
 bool equivalent(const Value& left, const Value& right) {
-  const auto* a = std::get_if<double>(&left);
-  const auto* b = std::get_if<double>(&right);
-  return left == right || (a != nullptr && b != nullptr && std::isnan(*a) && std::isnan(*b));
+  const auto* first = std::get_if<double>(&left);
+  const auto* second = std::get_if<double>(&right);
+  return left == right || (first != nullptr && second != nullptr && std::isnan(*first) && std::isnan(*second));
 }
 
 const Value* findValue(const DocumentSnapshot& doc, const KeyPath& key) {
-  const auto it = doc.overrides.find(key);
-  return it == doc.overrides.end() ? nullptr : &it->second.value;
+  const auto found = doc.overrides.find(key);
+  return found == doc.overrides.end() ? nullptr : &found->second.value;
 }
 
 const Value* pointer(const std::optional<Value>& value) { return value ? &*value : nullptr; }
@@ -37,8 +37,9 @@ bool equivalent(const Value* left, const Value* right) {
 }
 
 bool sameFields(const TableFields& left, const TableFields& right) {
-  return std::ranges::equal(
-      left, right, [](const auto& a, const auto& b) { return a.first == b.first && equivalent(a.second, b.second); });
+  return std::ranges::equal(left, right, [](const auto& first, const auto& second) {
+    return first.first == second.first && equivalent(first.second, second.second);
+  });
 }
 
 bool hasErrors(const std::vector<Diagnostic>& diagnostics) {
@@ -55,10 +56,10 @@ std::vector<Diagnostic> validateDocument(const DocumentSnapshot& snapshot, const
   std::vector<Diagnostic> diagnostics;
   for (const auto& field : schema.fields) {
     const auto* value = findValue(snapshot, field.key);
-    if (!value) {
+    if (value == nullptr) {
       value = pointer(field.default_value);
     }
-    if (!value) {
+    if (value == nullptr) {
       continue;
     }
     if (field.default_value && value->index() != field.default_value->index() &&

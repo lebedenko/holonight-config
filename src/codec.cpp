@@ -228,7 +228,9 @@ void parseShape(const toml::table& root, Appearance& appearance, std::vector<Dia
 
 Result<Appearance> parse(std::string_view document, const std::filesystem::path& source_path) {
   auto table = detail::parseTable(document, source_path);
-  if (!table) return Result<Appearance>::failure(std::move(table.diagnostics));
+  if (!table) {
+    return Result<Appearance>::failure(std::move(table.diagnostics));
+  }
   return detail::decodeTable(*table.value, source_path);
 }
 

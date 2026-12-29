@@ -119,11 +119,18 @@ SaveResult replaceDocument(const std::filesystem::path& path, const std::filesys
   }
   std::error_code error;
   detail::TemporaryFile temporary(target);
-  if (temporary.get() < 0) return storageError("create configuration temporary file", path);
-  if (!temporary.writeAll(patched.snapshot->revision.bytes))
+  if (temporary.get() < 0) {
+    return storageError("create configuration temporary file", path);
+  }
+  if (!temporary.writeAll(patched.snapshot->revision.bytes)) {
     return storageError("write configuration temporary file", path);
-  if (::fchmod(temporary.get(), mode) != 0) return storageError("preserve configuration permissions", path);
-  if (!temporary.flushAndClose()) return storageError("sync or close configuration temporary file", path);
+  }
+  if (::fchmod(temporary.get(), mode) != 0) {
+    return storageError("preserve configuration permissions", path);
+  }
+  if (!temporary.flushAndClose()) {
+    return storageError("sync or close configuration temporary file", path);
+  }
   // POSIX open() is variadic even without O_CREAT.
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
   Descriptor directory(::open(target.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
@@ -208,12 +215,12 @@ SaveResult removeDocument(const std::filesystem::path& path, const std::filesyst
 
 namespace {
 struct Restore {
-  const DocumentRevision& staged;
-  const DocumentSnapshot& previous;
+  std::reference_wrapper<const DocumentRevision> staged;
+  std::reference_wrapper<const DocumentSnapshot> previous;
 };
 struct UpdateRequest {
-  const EditBatch& edits;
-  const DocumentSchema& schema;
+  std::reference_wrapper<const EditBatch> edits;
+  std::reference_wrapper<const DocumentSchema> schema;
   std::variant<ArrayComments, std::reference_wrapper<const NamedTableEdits>, std::reference_wrapper<const TableEdit>,
                Restore>
       operation = ArrayComments::Replace;
@@ -222,19 +229,35 @@ struct UpdateRequest {
 
 bool rollbackTargetMatches(const std::filesystem::path& target, const Restore& restore) {
   std::error_code error;
-  const auto& previous = restore.previous.path;
+  const auto& previous = restore.previous.get().path;
   return !previous.empty() && std::filesystem::absolute(previous, error).lexically_normal() == target && !error;
 }
 
 SaveResult prepareUpdate(const DocumentSnapshot& current, const UpdateRequest& request) {
   const auto& [edits, schema, operation, before] = request;
-  if (const auto* restore = std::get_if<Restore>(&operation)) return prepareRestore(restore->previous, schema);
-  if (const auto* comments = std::get_if<ArrayComments>(&operation))
+  if (const auto* restore = std::get_if<Restore>(&operation)) {
+    return prepareRestore(restore->previous, schema);
+  }
+  if (const auto* comments = std::get_if<ArrayComments>(&operation)) {
     return patchDocument(current, edits, schema, *comments);
-  if (const auto* named = std::get_if<std::reference_wrapper<const NamedTableEdits>>(&operation))
+  }
+  if (const auto* named = std::get_if<std::reference_wrapper<const NamedTableEdits>>(&operation)) {
     return patchNamedTables(current, named->get(), edits, schema);
+  }
   auto result = patchTables(current, std::get<std::reference_wrapper<const TableEdit>>(operation).get(), edits, schema);
-  if (result.status == SaveStatus::Conflict) result.snapshot = current;
+  if (result.status == SaveStatus::Conflict) {
+    result.snapshot = current;
+  }
+  return result;
+}
+
+SaveResult readFailure(std::vector<Diagnostic> diagnostics) {
+  SaveResult result;
+  result.diagnostics = std::move(diagnostics);
+  result.status =
+      std::ranges::any_of(result.diagnostics, [](const auto& item) { return item.code == ErrorCode::IoError; })
+          ? SaveStatus::StorageFailure
+          : SaveStatus::Invalid;
   return result;
 }
 
@@ -253,13 +276,7 @@ SaveResult updateDocument(const std::filesystem::path& path, const UpdateRequest
   }
   auto initial = readDocument(target);
   if (!initial) {
-    SaveResult result;
-    result.diagnostics = std::move(initial.diagnostics);
-    result.status =
-        std::ranges::any_of(result.diagnostics, [](const auto& item) { return item.code == ErrorCode::IoError; })
-            ? SaveStatus::StorageFailure
-            : SaveStatus::Invalid;
-    return result;
+    return readFailure(std::move(initial.diagnostics));
   }
   std::filesystem::create_directories(target.parent_path(), error);
   if (error) {
@@ -282,19 +299,13 @@ SaveResult updateDocument(const std::filesystem::path& path, const UpdateRequest
   }
   auto current = readDocument(target);
   if (!current) {
-    SaveResult result;
-    result.diagnostics = std::move(current.diagnostics);
-    result.status =
-        std::ranges::any_of(result.diagnostics, [](const auto& item) { return item.code == ErrorCode::IoError; })
-            ? SaveStatus::StorageFailure
-            : SaveStatus::Invalid;
-    return result;
+    return readFailure(std::move(current.diagnostics));
   }
-  if (restore != nullptr && current.value->revision != restore->staged) {
+  if (restore != nullptr && current.value->revision != restore->staged.get()) {
     return failure(SaveStatus::RevisionChanged, "staged document changed; rollback refused", path);
   }
   auto patched = prepareUpdate(*current.value, request);
-  if (restore != nullptr && !restore->previous.revision.exists && patched.status == SaveStatus::Success) {
+  if (restore != nullptr && !restore->previous.get().revision.exists && patched.status == SaveStatus::Success) {
     return removeDocument(path, target, *current.value, std::move(patched));
   }
   if (patched.status != SaveStatus::Success) {
@@ -365,6 +376,8 @@ StagedSaveResult stageDocument(const std::filesystem::path& path, const EditBatc
 }
 SaveResult restoreDocument(const std::filesystem::path& path, const DocumentRevision& staged,
                            const DocumentSnapshot& previous, const DocumentSchema& schema) {
-  return updateDocument(path, {.edits = {}, .schema = schema, .operation = Restore{staged, previous}});
+  const EditBatch empty;
+  return updateDocument(
+      path, {.edits = empty, .schema = schema, .operation = Restore{.staged = staged, .previous = previous}});
 }
 }  // namespace HoloNight::Config

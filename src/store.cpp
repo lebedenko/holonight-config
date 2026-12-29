@@ -140,10 +140,18 @@ Result<std::filesystem::path> writeAtomically(const Appearance& appearance, cons
     });
   };
   detail::TemporaryFile temporary(path);
-  if (temporary.get() < 0) return failed("failed to create temporary file");
-  if (!temporary.writeAll(*encoded.value)) return failed("failed to write temporary file");
-  if (!temporary.flushAndClose()) return failed("failed to flush temporary file");
-  if (::rename(temporary.path().c_str(), path.c_str()) != 0) return failed("failed to replace appearance file");
+  if (temporary.get() < 0) {
+    return failed("failed to create temporary file");
+  }
+  if (!temporary.writeAll(*encoded.value)) {
+    return failed("failed to write temporary file");
+  }
+  if (!temporary.flushAndClose()) {
+    return failed("failed to flush temporary file");
+  }
+  if (::rename(temporary.path().c_str(), path.c_str()) != 0) {
+    return failed("failed to replace appearance file");
+  }
   temporary.release();
   return Result<std::filesystem::path>::success(path);
 }

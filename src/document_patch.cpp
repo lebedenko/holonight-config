@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <set>
 #include <sstream>
+#include <type_traits>
 
 namespace HoloNight::Config {
 using detail::contentStart;
@@ -184,7 +185,9 @@ std::map<KeyPath, std::size_t> insertionPoints(const DocumentSnapshot& current) 
   std::vector<SourceSpan> spans;
   for (const auto& [key, entry] : current.overrides) {
     const auto span = entry.source;
-    if (bytes.substr(span.begin, span.end - span.begin).find('\n') != std::string_view::npos) spans.push_back(span);
+    if (bytes.substr(span.begin, span.end - span.begin).find('\n') != std::string_view::npos) {
+      spans.push_back(span);
+    }
   }
   std::ranges::sort(spans, {}, &SourceSpan::begin);
   auto span = spans.begin();
@@ -197,7 +200,9 @@ std::map<KeyPath, std::size_t> insertionPoints(const DocumentSnapshot& current) 
     const auto end = bytes.find('\n', line);
     const auto next = end == std::string_view::npos ? bytes.size() : end + 1;
     if (line >= covered) {
-      if (auto path = headerPath(bytes.substr(line, next - line))) points.emplace(std::move(*path), next);
+      if (auto path = headerPath(bytes.substr(line, next - line))) {
+        points.emplace(std::move(*path), next);
+      }
     }
     line = next;
   }
@@ -206,22 +211,32 @@ std::map<KeyPath, std::size_t> insertionPoints(const DocumentSnapshot& current) 
 
 void planInsertions(const DocumentSnapshot& current, const std::map<KeyPath, std::string>& insertions,
                     std::vector<Replacement>& replacements) {
-  if (insertions.empty()) return;
+  if (insertions.empty()) {
+    return;
+  }
   const auto& original = current.revision.bytes;
   const std::string newline = original.find("\r\n") == std::string::npos ? "\n" : "\r\n";
   std::map<KeyPath, std::size_t> points;
-  if (!insertions.rbegin()->first.empty()) points = insertionPoints(current);
+  if (!insertions.rbegin()->first.empty()) {
+    points = insertionPoints(current);
+  }
   points[{}] = contentStart(original);
   std::map<std::size_t, std::string> groups;
   for (const auto& [parent, text] : insertions) {
     const auto found = points.find(parent);
     const auto pos = found == points.end() ? original.size() : found->second;
     auto& group = groups[pos];
-    if (pos != contentStart(original) && original[pos - 1] != '\n') group += newline;
-    if (found == points.end()) group += '[' + keyText(parent) + ']' + newline;
+    if (pos != contentStart(original) && original[pos - 1] != '\n') {
+      group += newline;
+    }
+    if (found == points.end()) {
+      group += '[' + keyText(parent) + ']' + newline;
+    }
     group += text;
   }
-  for (auto& [pos, text] : groups) replacements.push_back({{pos, pos}, std::move(text)});
+  for (auto& [pos, text] : groups) {
+    replacements.push_back({.span = {.begin = pos, .end = pos}, .text = std::move(text)});
+  }
 }
 
 Result<DocumentSnapshot> applyReplacements(const DocumentSnapshot& current, std::vector<Replacement>& replacements,

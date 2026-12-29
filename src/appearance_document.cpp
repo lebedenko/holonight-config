@@ -63,32 +63,43 @@ void overlay(toml::table& effective, const toml::table& incoming, const std::str
 const Result<toml::table>& defaultTable() {
   static const auto table = [] {
     auto encoded = serialize(defaults());
-    if (!encoded) return Result<toml::table>::failure(std::move(encoded.diagnostics));
+    if (!encoded) {
+      return Result<toml::table>::failure(std::move(encoded.diagnostics));
+    }
     return detail::parseTable(*encoded.value, {});
   }();
   return table;
 }
 
 Result<Appearance> decode(const DocumentSnapshot& snapshot, std::int64_t& version) {
-  if (!snapshot.revision.exists) return Result<Appearance>::success(defaults());
+  if (!snapshot.revision.exists) {
+    return Result<Appearance>::success(defaults());
+  }
   auto incoming = detail::parseTable(snapshot.revision.bytes, snapshot.path);
-  if (!incoming) return Result<Appearance>::failure(std::move(incoming.diagnostics));
+  if (!incoming) {
+    return Result<Appearance>::failure(std::move(incoming.diagnostics));
+  }
   const auto* node = incoming.value->get("version");
   if (node == nullptr || !node->is_integer()) {
     auto note = diagnostic("missing or invalid version", snapshot);
-    if (node != nullptr)
+    if (node != nullptr) {
       note.position = SourcePosition{.line = node->source().begin.line, .column = node->source().begin.column};
+    }
     return Result<Appearance>::failure({std::move(note)});
   }
   version = node->as_integer()->get();
-  if (version == kDocumentVersion) return detail::decodeTable(*incoming.value, snapshot.path);
+  if (version == kDocumentVersion) {
+    return detail::decodeTable(*incoming.value, snapshot.path);
+  }
   if (version != kEditingDocumentVersion) {
     return Result<Appearance>::failure({
         diagnostic("unsupported appearance document version", snapshot, Severity::Error, ErrorCode::UnsupportedVersion),
     });
   }
   const auto& base = defaultTable();
-  if (!base) return Result<Appearance>::failure(base.diagnostics);
+  if (!base) {
+    return Result<Appearance>::failure(base.diagnostics);
+  }
   auto effective = *base.value;
   std::vector<Diagnostic> notes;
   overlay(effective, *incoming.value, "", notes, snapshot);
@@ -104,7 +115,9 @@ Result<Appearance> decode(const DocumentSnapshot& snapshot, std::int64_t& versio
 Result<AppearanceDocument> decodeAppearanceDocument(const DocumentSnapshot& snapshot) {
   std::int64_t version = kEditingDocumentVersion;
   auto parsed = decode(snapshot, version);
-  if (!parsed) return Result<AppearanceDocument>::failure(std::move(parsed.diagnostics));
+  if (!parsed) {
+    return Result<AppearanceDocument>::failure(std::move(parsed.diagnostics));
+  }
   return Result<AppearanceDocument>::success(
       {.snapshot = snapshot, .document_version = version, .appearance = std::move(*parsed.value)},
       std::move(parsed.diagnostics));
@@ -122,7 +135,9 @@ DocumentSchema appearanceDocumentSchema() {
   DocumentSchema schema;
   static const auto snapshot = [] {
     auto encoded = serialize(defaults());
-    if (!encoded) return Result<DocumentSnapshot>::failure(std::move(encoded.diagnostics));
+    if (!encoded) {
+      return Result<DocumentSnapshot>::failure(std::move(encoded.diagnostics));
+    }
     return parseDocument(*encoded.value);
   }();
   if (!snapshot) {

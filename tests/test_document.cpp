@@ -622,8 +622,13 @@ TEST_CASE(appearance_decoder_reports_invalid_snapshot_and_rejects_coercions) {
   EXPECT_EQ(result.diagnostics.front().position->line, 2U);
   TestSupport::TemporaryDirectory directory;
   const auto path = directory.child("type.toml");
-  for (const auto* text : {"version=2.0", "version=2\ntypography.ui_size=12.0", "version=2\nshape.scale=true",
-                           "version=2\nshape.base_radius=false", "version=2\nlayout.scale=nan"}) {
+  for (const auto* text : {
+           "version=2.0",
+           "version=2\ntypography.ui_size=12.0",
+           "version=2\nshape.scale=true",
+           "version=2\nshape.base_radius=false",
+           "version=2\nlayout.scale=nan",
+       }) {
     auto invalid = snapshot(text);
     EXPECT_FALSE(decodeAppearanceDocument(invalid));
     EXPECT_FALSE(validateDocument(invalid, appearanceDocumentSchema()).empty());
@@ -660,7 +665,12 @@ TEST_CASE(nan_comparisons_and_final_table_warnings) {
     note.message = candidate.revision.bytes.find("new") != std::string::npos ? "after" : "before";
     return std::vector{note};
   };
-  TableEdit edit{{"rows"}, doc, {{0, {{{"new"}, Value{1}}}}}, {}};
+  TableEdit edit{
+      .key = {"rows"},
+      .baseline = doc,
+      .rows = {{.source = 0, .fields = {{{"new"}, Value{1}}}}},
+      .reviewed = {},
+  };
   const auto result = patchTables(doc, edit, {}, schema);
   EXPECT_EQ(result.status, SaveStatus::Success);
   EXPECT_EQ(result.diagnostics.front().message, "after");
@@ -672,25 +682,30 @@ TEST_CASE(bom_preservation_in_source_spans_and_insertions) {
   auto result = patchDocument(doc, {set(doc, {"é"}, Value{2})});
   EXPECT_EQ(result.status, SaveStatus::Success);
   EXPECT_EQ(result.snapshot->revision.bytes, bom + "'é'=2 # ok\r\n[n]\r\nx=1\r\n");
-  result = patchDocument(doc, {{{"é"}, Value{1}, {}}});
+  result = patchDocument(doc, {{.key = {"é"}, .baseline = Value{1}, .pending = {}}});
   EXPECT_EQ(result.snapshot->revision.bytes, bom + " # ok\r\n[n]\r\nx=1\r\n");
   result = patchDocument(doc, {set(doc, {"a"}, Value{3})});
   EXPECT_TRUE(result.snapshot->revision.bytes.starts_with(bom + "'a' = 3\r\n"));
-  result = patchDocument(snapshot(bom), {{{"a"}, {}, Value{3}}});
+  result = patchDocument(snapshot(bom), {{.key = {"a"}, .baseline = {}, .pending = Value{3}}});
   EXPECT_EQ(result.snapshot->revision.bytes, bom + "'a' = 3\n");
   const auto named = snapshot(bom + "[n]\r\nx=1\r\n");
-  result = patchNamedTables(named, {{{"n"}, namedFields(named, {"n"}), true}}, {});
+  result = patchNamedTables(named, {{.key = {"n"}, .baseline = namedFields(named, {"n"}), .remove = true}}, {});
   EXPECT_EQ(result.status, SaveStatus::Success);
   EXPECT_EQ(result.snapshot->revision.bytes, bom + "\r\n\r\n");
   const auto rows = snapshot(bom + "[[rows]]\r\nx='é'\r\n");
-  result = patchTables(rows, {{"rows"}, rows, {{0, {{{"x"}, Value{1}}}}}, {}});
+  result = patchTables(
+      rows,
+      {.key = {"rows"}, .baseline = rows, .rows = {{.source = 0, .fields = {{{"x"}, Value{1}}}}}, .reviewed = {}});
   EXPECT_EQ(result.snapshot->revision.bytes, bom + "[[rows]]\r\nx=1\r\n");
 }
 
 TEST_CASE(batch_insertion_skips_multiline_headers_and_groups_eof_edits) {
   auto doc = snapshot("note='''\n[a]\n'''\n['a.b']\nx=2\n[a]\n");
-  auto result =
-      patchDocument(doc, {{{"a", "x"}, {}, Value{1}}, {{"a.b", "y"}, {}, Value{3}}, {{"z", "a"}, {}, Value{4}}});
+  auto result = patchDocument(doc, {
+                                       {.key = {"a", "x"}, .baseline = {}, .pending = Value{1}},
+                                       {.key = {"a.b", "y"}, .baseline = {}, .pending = Value{3}},
+                                       {.key = {"z", "a"}, .baseline = {}, .pending = Value{4}},
+                                   });
   EXPECT_EQ(result.status, SaveStatus::Success);
   EXPECT_EQ(result.snapshot->revision.bytes,
             "note='''\n[a]\n'''\n['a.b']\n'y' = 3\nx=2\n[a]\n'x' = 1\n['z']\n'a' = 4\n");
