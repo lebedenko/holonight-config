@@ -326,8 +326,8 @@ std::string joinRows(const std::string& bytes, const Layout& source, const std::
   return inlineRows(bytes, source, rows, edit);
 }
 struct TableSource {
-  explicit TableSource(const DocumentSnapshot& snapshot)
-      : document(snapshot), root(toml::parse(snapshot.revision.bytes)), index(snapshot.revision.bytes) {}
+  TableSource(const DocumentSnapshot& snapshot, toml::table tree)
+      : document(snapshot), root(std::move(tree)), index(snapshot.revision.bytes) {}
   std::reference_wrapper<const DocumentSnapshot> document;
   toml::table root;
   SourceIndex index;
@@ -504,28 +504,24 @@ TableFields namedFields(const DocumentSnapshot& document, const KeyPath& key) {
 }
 
 namespace {
-bool removeHeaders(DocumentSnapshot& snapshot, const NamedTableEdits& tables) {
-  std::optional<toml::table> removal_root;
+bool removeHeaders(DocumentSnapshot& snapshot, const NamedTableEdits& tables, toml::table& removal_root) {
   for (const auto& table : tables) {
     if (!table.remove) {
       continue;
     }
-    auto bytes = snapshot.revision.bytes;
-    if (!removal_root) {
-      removal_root = toml::parse(bytes);
-    }
-    const auto* node = lookup(*removal_root, table.key);
+    const auto* node = lookup(removal_root, table.key);
     if (node == nullptr) {
       continue;  // Dotted assignments without an explicit header.
     }
     if (!table.key.empty() && node->is_table() && node->as_table()->empty() && !node->as_table()->is_inline()) {
+      auto bytes = snapshot.revision.bytes;
       const SourceIndex index(bytes);
       const auto begin = index.offset(node->source().begin);
       const auto end = index.offset(node->source().end);
       if (headerPath(std::string_view(bytes).substr(begin, end - begin)) == table.key) {
         bytes.erase(begin, end - begin);
-        auto parsed = detail::parseSnapshot(bytes, snapshot.path, *removal_root);
-        if (parsed && lookup(*removal_root, table.key) == nullptr) {
+        auto parsed = detail::parseSnapshot(bytes, snapshot.path, removal_root);
+        if (parsed && lookup(removal_root, table.key) == nullptr) {
           snapshot = std::move(*parsed.value);
           continue;
         }
@@ -554,11 +550,12 @@ SaveResult patchNamedTables(const DocumentSnapshot& current, const NamedTableEdi
   if (!result.conflicts.empty()) {
     return result;
   }
-  result = patchDocument(current, batch, {}, ArrayComments::Keep);
+  toml::table root;
+  result = detail::patchScalars(current, batch, {}, ArrayComments::Keep, root);
   if (!result.snapshot) {
     return result;
   }
-  if (!removeHeaders(*result.snapshot, tables)) {
+  if (!removeHeaders(*result.snapshot, tables, root)) {
     result.status = SaveStatus::UnsupportedPatch;
     result.snapshot.reset();
     result.diagnostics = {error("cannot safely remove named table", current.path)};
@@ -595,7 +592,7 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
   // Reuse the latest formatting on a semantic match. After conflict review
   // the pending rows still refer to the original document, never disk indices.
   const auto& source = equivalent(disk, baseline) ? current : edit.baseline;
-  TableSource input{source};
+  TableSource input{source, toml::parse(source.revision.bytes)};
   auto original = entriesOf(input.root, source, key);
   if (!original) {
     return unsupported();
@@ -616,13 +613,14 @@ SaveResult patchTables(const DocumentSnapshot& current, const TableEdit& edit, c
         {.key = key, .baseline = reviewed.value(key), .disk = current.value(key), .pending = pending->value(key)});
     return result;
   }
-  auto patched = patchDocument(current, scalars);
+  toml::table updated_root;
+  auto patched = detail::patchScalars(current, scalars, {}, ArrayComments::Replace, updated_root);
   if (!patched.snapshot) {
     return patched;
   }
   if (!equivalent(disk, desired)) {
     if (patched.snapshot->revision != source.revision) {
-      TableSource updated{*patched.snapshot};
+      TableSource updated{*patched.snapshot, std::move(updated_root)};
       pending = applyTables(updated, key, *text, expected);
     }
     if (!pending) {

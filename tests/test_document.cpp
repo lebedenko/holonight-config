@@ -710,3 +710,20 @@ TEST_CASE(batch_insertion_skips_multiline_headers_and_groups_eof_edits) {
   EXPECT_EQ(result.snapshot->revision.bytes,
             "note='''\n[a]\n'''\n['a.b']\n'y' = 3\nx=2\n[a]\n'x' = 1\n['z']\n'a' = 4\n");
 }
+
+TEST_CASE(candidate_warnings_survive_named_and_staged_edits) {
+  const auto doc = snapshot("version=2\n[extra]\na=1\n");
+  const auto schema = appearanceDocumentSchema();
+  const auto named = patchNamedTables(doc, {}, {set(doc, {"extra", "a"}, Value{2})}, schema);
+  EXPECT_EQ(named.status, SaveStatus::Success);
+  EXPECT_EQ(named.diagnostics.size(), 1U);
+  EXPECT_EQ(named.diagnostics.front().severity, Severity::Warning);
+  TestSupport::TemporaryDirectory directory;
+  const auto path = directory.child("warnings.toml");
+  write(path, doc.revision.bytes);
+  const auto staged = stageAppearanceDocument(path, {set(doc, {"theme", "accent"}, std::string{"red"})});
+  EXPECT_EQ(staged.result.status, SaveStatus::Success);
+  EXPECT_EQ(staged.result.diagnostics.size(), 1U);
+  EXPECT_EQ(staged.result.diagnostics.front().severity, Severity::Warning);
+  EXPECT_EQ(staged.previous->revision, doc.revision);
+}

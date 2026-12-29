@@ -240,7 +240,7 @@ void planInsertions(const DocumentSnapshot& current, const std::map<KeyPath, std
 }
 
 Result<DocumentSnapshot> applyReplacements(const DocumentSnapshot& current, std::vector<Replacement>& replacements,
-                                           const EditBatch& batch) {
+                                           const EditBatch& batch, toml::table& root) {
   std::ranges::sort(replacements, [](const auto& left, const auto& right) {
     if (left.span.begin != right.span.begin) {
       return left.span.begin < right.span.begin;
@@ -260,7 +260,7 @@ Result<DocumentSnapshot> applyReplacements(const DocumentSnapshot& current, std:
     cursor = span.end;
   }
   candidate.append(bytes, cursor);
-  auto parsed = parseDocument(candidate, current.path);
+  auto parsed = detail::parseSnapshot(candidate, current.path, root);
   if (!parsed) {
     return parsed;
   }
@@ -279,6 +279,12 @@ SaveResult patchDocument(const DocumentSnapshot& current, const EditBatch& edits
 
 SaveResult patchDocument(const DocumentSnapshot& current, const EditBatch& edits, const DocumentSchema& schema,
                          ArrayComments comments) {
+  toml::table root;
+  return detail::patchScalars(current, edits, schema, comments, root);
+}
+
+SaveResult detail::patchScalars(const DocumentSnapshot& current, const EditBatch& edits, const DocumentSchema& schema,
+                                ArrayComments comments, toml::table& root) {
   SaveResult result;
   result.diagnostics = validateDocument(current, schema);
   if (hasErrors(result.diagnostics)) {
@@ -303,7 +309,7 @@ SaveResult patchDocument(const DocumentSnapshot& current, const EditBatch& edits
     return result;
   }
   planInsertions(current, insertions, replacements);
-  auto parsed = applyReplacements(current, replacements, *batch.value);
+  auto parsed = applyReplacements(current, replacements, *batch.value, root);
   if (!parsed) {
     result.status = SaveStatus::UnsupportedPatch;
     result.diagnostics = std::move(parsed.diagnostics);

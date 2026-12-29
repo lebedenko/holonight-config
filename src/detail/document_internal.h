@@ -11,6 +11,8 @@ struct Replacement {
 };
 
 Result<DocumentSnapshot> parseSnapshot(std::string_view bytes, const std::filesystem::path& path, toml::table& table);
+SaveResult patchScalars(const DocumentSnapshot& current, const EditBatch& edits, const DocumentSchema& schema,
+                        ArrayComments comments, toml::table& root);
 Result<DocumentRevision> readRevision(const std::filesystem::path& path);
 Diagnostic error(std::string message, const std::filesystem::path& path = {});
 std::string encode(const Value& value);
