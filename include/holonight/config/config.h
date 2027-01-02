@@ -7,6 +7,7 @@
 #include "holonight/config/document.h"
 #include "holonight/config/input.h"
 #include "holonight/config/path.h"
+#include "holonight/config/pointer.h"
 #include "holonight/config/result.h"
 #include "holonight/config/shortcuts.h"
 #include "holonight/config/store.h"

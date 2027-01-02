@@ -10,6 +10,8 @@ int main() {
   if (!navigation || *navigation.value != InputProfile::Standard) {
     return 7;
   }
+  const auto pointer = parseDocument("version=1\ndevices=[]");
+  if (!pointer || !decodePointer(*pointer.value)) return 9;
   const auto shortcut = normalizeShortcut("alt+Enter");
   if (!shortcut || *shortcut.value != "Alt+Return") {
     return 8;
